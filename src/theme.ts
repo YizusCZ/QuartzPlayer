@@ -4,6 +4,7 @@
  * `colors` is mutated in place by `applyAccent`; components that paint the
  * accent subscribe with `useAccent()` so they re-render when it changes.
  */
+import { StyleSheet } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { useSettings } from '@/store/settings';
 
@@ -26,52 +27,63 @@ export const colors = {
   ok: '#46A758',
   /** Always solid, for whatever must hide what is behind it. */
   base: '#0B0B0C',
-  /** Things floating over content: sheets and the mini player. */
-  floating: '#151517',
-  floatingBar: '#1D1D20',
+  /** Things floating over content: dialogs, sheets, tutorials and the mini player. */
+  floating: '#17171C',
+  floatingBar: '#1D1D24',
+  /** Controls sitting inside a floating sheet or dialog. */
+  floatingControl: '#262630',
 };
 
 /**
- * Liquid Glass: screens see through to src/components/GlassBackdrop.tsx.
- * Most styles are `StyleSheet.create` calls that copy these values when their
- * file loads, so the choice is read here, synchronously, before any of them
- * (from a small file, not the async settings store), and changing it restarts
- * the app.
+ * Liquid Glass: enabled by default on every install. Screens see through to
+ * src/components/GlassBackdrop.tsx; only an explicit opt-out marker file
+ * (`quartz-liquid-glass-off`) turns it off.
  */
-const glassFile = () => new File(Paths.document, 'quartz-liquid-glass');
+const glassOffFile = () => new File(Paths.document, 'quartz-liquid-glass-off');
+const legacyGlassFile = () => new File(Paths.document, 'quartz-liquid-glass');
 
 function readGlass() {
   try {
-    return glassFile().exists;
+    return !glassOffFile().exists;
   } catch {
-    return false;
+    return true;
   }
 }
 
 export const glassOn = readGlass();
 
 export function saveGlass(on: boolean) {
-  const f = glassFile();
-  if (on && !f.exists) f.create();
-  else if (!on && f.exists) f.delete();
+  const off = glassOffFile();
+  const legacy = legacyGlassFile();
+  if (on) {
+    if (off.exists) off.delete();
+    if (!legacy.exists) legacy.create();
+  } else {
+    if (!off.exists) off.create();
+    if (legacy.exists) legacy.delete();
+  }
 }
 
 if (glassOn) {
   Object.assign(colors, {
     bg: 'transparent',
-    surface: 'rgba(255,255,255,0.08)',
-    surface2: 'rgba(255,255,255,0.12)',
-    surface3: 'rgba(255,255,255,0.18)',
-    line: 'rgba(255,255,255,0.18)',
-    floating: 'rgba(26,26,34,0.97)',
-    floatingBar: 'rgba(30,30,40,0.96)',
-    textDim: 'rgba(255,255,255,0.74)',
-    textMute: 'rgba(255,255,255,0.5)',
+    surface: 'rgba(255,255,255,0.085)',
+    surface2: 'rgba(255,255,255,0.13)',
+    surface3: 'rgba(255,255,255,0.19)',
+    line: 'rgba(255,255,255,0.16)',
+    // High-opacity smoked glass so dialogs, sheets, toasts & tours stay 100% legible.
+    floating: 'rgba(20,20,28,0.985)',
+    floatingBar: 'rgba(24,24,34,0.965)',
+    floatingControl: 'rgba(255,255,255,0.12)',
+    textDim: 'rgba(255,255,255,0.76)',
+    textMute: 'rgba(255,255,255,0.52)',
   });
 }
 
 /** The lit edge of a pane of glass; nothing with the theme off. */
-export const glassEdge = glassOn ? { borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' } : {};
+export const glassEdge = glassOn
+  ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)' }
+  : {};
 
 export const ACCENTS: { name: string; hex: string }[] = [
   { name: 'Ámbar', hex: '#F08A24' },

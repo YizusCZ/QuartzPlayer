@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, glassEdge } from '@/theme';
@@ -17,14 +18,18 @@ export function Sheet({ visible, onClose, children }: { visible: boolean; onClos
       statusBarTranslucent
       navigationBarTranslucent
     >
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Cerrar" />
-      {/* No Reanimated slide-in here: on Android a layout animation inside a
+      {/* A Modal is its own window on Android: gestures inside it (sliders,
+          drags) only work under their own gesture-handler root. */}
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Cerrar" />
+        {/* No Reanimated slide-in here: on Android a layout animation inside a
           Modal leaves the sheet drawn away from where touches are hit-tested,
           so any finger movement cancels presses. The Modal fade is enough. */}
-      <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
-        <View style={styles.grip} />
-        {children}
-      </View>
+        <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
+          <View style={styles.grip} />
+          {children}
+        </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
@@ -80,7 +85,7 @@ export function SheetTitle({ children, sub }: { children: ReactNode; sub?: strin
 }
 
 const styles = StyleSheet.create({
-  backdrop: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)' },
+  backdrop: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.72)' },
   sheet: {
     position: 'absolute',
     left: 0,
@@ -92,6 +97,11 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radius.xl,
     paddingTop: 8,
     maxHeight: '85%',
+    shadowColor: '#000',
+    shadowOpacity: 0.5,
+    shadowRadius: 22,
+    shadowOffset: { width: 0, height: -8 },
+    elevation: 20,
   },
   grip: {
     alignSelf: 'center',

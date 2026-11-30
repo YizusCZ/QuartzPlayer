@@ -86,6 +86,8 @@ export function parseMetadata(src: ByteSource, filename: string): ParsedMeta {
       parseAiff(src, out);
     } else if (ascii(head, 4, 4) === 'ftyp') {
       parseMp4(src, out);
+    } else if (magic4 === 'OggS') {
+      parseOgg(src, out);
     } else if (ascii(head, 0, 3) === 'ID3' || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) {
       parseMp3(src, out);
     }
@@ -380,7 +382,103 @@ function parseVorbisComments(b: Uint8Array, out: ParsedMeta) {
     const s = utf8(b.subarray(p, p + len));
     p += len;
     const eq = s.indexOf('=');
-    if (eq > 0) applyTag(s.slice(0, eq).toUpperCase(), s.slice(eq + 1).trim(), out);
+    if (eq <= 0) continue;
+    const key = s.slice(0, eq).toUpperCase();
+    const val = s.slice(eq + 1).trim();
+    if (key === 'METADATA_BLOCK_PICTURE') {
+      parseBase64FlacPicture(val, out);
+    } else {
+      applyTag(key, val, out);
+    }
+  }
+}
+
+function decodeBase64(b64: string): Uint8Array {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const lut = new Int8Array(128).fill(-1);
+  for (let i = 0; i < chars.length; i++) lut[chars.charCodeAt(i)] = i;
+  const cleanStr = b64.replace(/[^A-Za-z0-9+/]/g, '');
+  const out = new Uint8Array(Math.floor((cleanStr.length * 3) / 4));
+  let j = 0;
+  for (let i = 0; i + 1 < cleanStr.length; i += 4) {
+    const a = lut[cleanStr.charCodeAt(i)];
+    const b = lut[cleanStr.charCodeAt(i + 1)];
+    const c = i + 2 < cleanStr.length ? lut[cleanStr.charCodeAt(i + 2)] : -1;
+    const d = i + 3 < cleanStr.length ? lut[cleanStr.charCodeAt(i + 3)] : -1;
+    if (a < 0 || b < 0) break;
+    out[j++] = (a << 2) | (b >> 4);
+    if (c >= 0) out[j++] = ((b & 15) << 4) | (c >> 2);
+    if (d >= 0 && c >= 0) out[j++] = ((c & 3) << 6) | d;
+  }
+  return out.subarray(0, j);
+}
+
+function parseBase64FlacPicture(b64: string, out: ParsedMeta) {
+  try {
+    const b = decodeBase64(b64);
+    if (b.length < 32) return;
+    const picType = u32be(b, 0);
+    const mimeLen = u32be(b, 4);
+    const mime = ascii(b, 8, mimeLen) || 'image/jpeg';
+    let p = 8 + mimeLen;
+    p += 4 + u32be(b, p);
+    p += 16;
+    const dataLen = u32be(b, p);
+    if (p + 4 + dataLen <= b.length) {
+      takePicture(out, { mime, data: b.subarray(p + 4, p + 4 + dataLen) }, picType === 3);
+    }
+  } catch {
+    // ignore malformed base64 picture block
+  }
+}
+
+function parseOgg(src: ByteSource, out: ParsedMeta) {
+  // Reassemble first logical stream packets up to 4 MB to extract OpusTags / Vorbis comments & cover art.
+  const limit = Math.min(src.size, 4 * 1024 * 1024);
+  const raw = src.read(0, limit);
+  let pos = 0;
+  const packets: Uint8Array[] = [];
+  let cur: number[] = [];
+
+  for (let page = 0; page < 96 && pos + 27 <= raw.length && packets.length < 2; page++) {
+    if (ascii(raw, pos, 4) !== 'OggS') break;
+    const segCount = raw[pos + 26];
+    const segTable = pos + 27;
+    let bodyPos = segTable + segCount;
+    if (bodyPos > raw.length) break;
+    for (let s = 0; s < segCount; s++) {
+      const segLen = raw[segTable + s];
+      for (let k = 0; k < segLen && bodyPos + k < raw.length; k++) cur.push(raw[bodyPos + k]);
+      bodyPos += segLen;
+      if (segLen < 255) {
+        packets.push(new Uint8Array(cur));
+        cur = [];
+        if (packets.length >= 2) break;
+      }
+    }
+    pos = bodyPos;
+  }
+
+  const idPkt = packets[0];
+  if (idPkt) {
+    if (ascii(idPkt, 0, 8) === 'OpusHead' && idPkt.length >= 16) {
+      out.format.codec = 'OPUS';
+      out.format.channels = idPkt[9];
+      out.format.sampleRate = 48000;
+    } else if (ascii(idPkt, 1, 6) === 'vorbis' && idPkt.length >= 16) {
+      out.format.codec = 'OGG';
+      out.format.channels = idPkt[11];
+      out.format.sampleRate = u32le(idPkt, 12);
+    }
+  }
+
+  const tagPkt = packets[1];
+  if (tagPkt) {
+    if (ascii(tagPkt, 0, 8) === 'OpusTags') {
+      parseVorbisComments(tagPkt.subarray(8), out);
+    } else if (ascii(tagPkt, 1, 6) === 'vorbis') {
+      parseVorbisComments(tagPkt.subarray(7), out);
+    }
   }
 }
 

@@ -17,6 +17,8 @@ import { AppUpdateModule } from '../../modules/app-update';
 import { useUI } from '@/store/ui';
 import { ACCENTS, colors, glassEdge, glassOn, radius, saveGlass, useAccent } from '@/theme';
 import { MODES } from '@/lib/modes';
+import { QuartzStems } from '../../modules/quartz-stems';
+import { downloadStemsModel, loadStemsModel, stemsReason, useStems } from '@/audio/stems';
 import { checkForUpdate, installedVersion, openUpdateSheet, useAppUpdate } from '@/lib/appUpdate';
 
 const DISCORD_STATUS: Record<DiscordStatus, string> = {
@@ -49,6 +51,63 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       </Txt>
       <View style={styles.card}>{children}</View>
     </View>
+  );
+}
+
+/** Transiciones inteligentes: interruptor, descarga del modelo y último resultado. */
+function SmartTransitions() {
+  const s = useSettings();
+  const st = useStems();
+  if (!QuartzStems.available) return null;
+  const onToggle = (v: boolean) => {
+    s.set({ smartTransitions: v });
+    if (v) void loadStemsModel();
+  };
+  const last = st.last;
+  return (
+    <>
+      <Toggle
+        label="Transiciones inteligentes (beta)"
+        detail="Entre canciones de tu teléfono: separa voz, batería, bajo y resto para que las voces no choquen, el bajo cambie en el compás y la batería entre a tempo. Se calcula en el teléfono, sin internet."
+        value={s.smartTransitions}
+        onChange={onToggle}
+      />
+      {s.smartTransitions ? (
+        <View style={styles.row}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Txt variant="bodyStrong">
+              {st.model === 'ready'
+                ? 'Modelo listo'
+                : st.model === 'downloading'
+                  ? `Descargando modelo… ${Math.round(st.progress * 100)} %`
+                  : st.model === 'loading'
+                    ? 'Cargando modelo…'
+                    : st.model === 'error'
+                      ? 'No se pudo preparar el modelo'
+                      : 'Falta el modelo de separación'}
+            </Txt>
+            <Txt variant="caption">
+              {st.model === 'error' && st.error
+                ? st.error
+                : st.model === 'ready'
+                  ? last
+                    ? last.ok
+                      ? `Última: ${last.title ?? ''} · ${last.stemAware ? 'stems' : 'crossfade'}${last.beatmatched ? ` · ${last.bpmA.toFixed(0)}→${last.bpmB.toFixed(0)} BPM` : ''} · ${(last.totalMs / 1000).toFixed(1)} s (separar ${(last.separateMs / 1000).toFixed(1)} s)`
+                      : `Última: no se pudo, ${stemsReason(last.reason)}`
+                    : 'Se usará en la próxima canción local de tu cola.'
+                  : 'Spleeter 4 stems · unos 59 MB, una sola vez.'}
+            </Txt>
+          </View>
+          {st.model === 'missing' || st.model === 'error' ? (
+            <Pressable onPress={() => void downloadStemsModel()} accessibilityRole="button" hitSlop={8}>
+              <Icon name="download" color={colors.accent} />
+            </Pressable>
+          ) : st.model === 'downloading' || st.model === 'loading' ? (
+            <ActivityIndicator color={colors.accent} />
+          ) : null}
+        </View>
+      ) : null}
+    </>
   );
 }
 
@@ -304,6 +363,7 @@ export default function Settings() {
             value={s.keepAwake}
             onChange={(v) => s.set({ keepAwake: v })}
           />
+          <SmartTransitions />
         </Section>
 
         <Section title="BARRAS Y MEDIDORES">
@@ -378,10 +438,10 @@ export default function Settings() {
           />
         </Section>
 
-        <Section title="PORTADAS ANIMADAS">
+        <Section title="PORTADAS Y ARTISTAS EN MOVIMIENTO">
           <Toggle
-            label="Buscar portadas animadas"
-            detail="En la carátula y en el visualizador Vídeo, cuando el álbum tiene una."
+            label="Portadas animadas y vídeos de artistas"
+            detail="Muestra portadas animadas en álbumes y reproductor, y cabeceras cinematográficas en artistas cuando están disponibles."
             value={s.motionArt}
             onChange={(v) => s.set({ motionArt: v })}
           />

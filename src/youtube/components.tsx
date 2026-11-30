@@ -12,9 +12,11 @@ import { router } from 'expo-router';
 import { Player } from '@/audio/engine';
 import { cancelYtDownload, confirmDeleteDownloads, useYtDownloads, useYtInLibrary } from '@/catalog/ytDownloads';
 import { Artwork } from '@/components/ui/Artwork';
+import { FormatBadge } from '@/components/ui/FormatBadge';
 import { Icon } from '@/components/ui/Icon';
 import { Txt } from '@/components/ui/Txt';
 import { tap } from '@/lib/haptics';
+import { matchLocalTrack } from '@/lib/unifiedCatalog';
 import { formatTime } from '@/library/types';
 import { useLibrary } from '@/store/library';
 import { currentTrackId, usePlayer } from '@/store/player';
@@ -44,28 +46,57 @@ const asSong = (i: Playable): YtSong =>
         video: true,
       };
 
-/** Plays YouTube songs as a queue (they are kept apart from your files). */
+/**
+ * Plays YouTube songs seamlessly unified with your local library: any song you
+ * already have on disk (Hi-Res FLAC, MP3 or saved download) plays locally at
+ * full quality while the rest stream without interruption.
+ */
 export function playYt(items: Playable[], index = 0, shuffle = false) {
-  const tracks = items.map((i) => toTrack(asSong(i)));
-  useLibrary.getState().addRemote(tracks);
+  const lib = useLibrary.getState();
+  const remoteToAdd = [];
+  const queueIds: string[] = [];
+
+  for (const item of items) {
+    const s = asSong(item);
+    const local = !s.video ? matchLocalTrack(lib.tracks, s) : undefined;
+    if (local) {
+      queueIds.push(local.id);
+    } else {
+      const tr = toTrack(s);
+      remoteToAdd.push(tr);
+      queueIds.push(tr.id);
+    }
+  }
+  if (remoteToAdd.length) lib.addRemote(remoteToAdd);
   tap('select');
-  Player.playTracks(
-    tracks.map((t) => t.id),
-    index,
-    { shuffle },
-  );
+  Player.playTracks(queueIds, index, { shuffle });
 }
 
-/** Long press: the usual song menu (queue, playlists, favourites). */
+/** Long press / menu: opens actions on your local file if matched, or on the cloud track. */
 function openMenu(s: Playable) {
-  const t = toTrack(asSong(s));
-  useLibrary.getState().addRemote([t]);
+  const song = asSong(s);
+  const lib = useLibrary.getState();
+  const local = !song.video ? matchLocalTrack(lib.tracks, song) : undefined;
+  if (local) {
+    useUI.getState().openActions(local.id);
+    return;
+  }
+  const t = toTrack(song);
+  lib.addRemote([t]);
   useUI.getState().openActions(t.id);
 }
 
 export function openCollection(c: YtCollection | YtNav) {
   tap('select');
-  router.push({ pathname: '/yt-browse', params: { browseId: c.browseId, params: c.params ?? '', title: c.title } });
+  router.push({
+    pathname: '/yt-browse',
+    params: {
+      browseId: c.browseId,
+      params: c.params ?? '',
+      title: c.title,
+      kind: c.kind === 'collection' ? c.page : 'other',
+    },
+  });
 }
 
 export const SongRow = memo(function SongRow({
@@ -80,9 +111,13 @@ export const SongRow = memo(function SongRow({
   /** Plays it and opens the player on its music video. */
   onWatch?: () => void;
 }) {
-  const playing = usePlayer((s) => currentTrackId(s) === `yt:${song.videoId}`);
+  const localMatch = useLibrary((s) => matchLocalTrack(s.tracks, song));
+  const playing = usePlayer((s) => {
+    const cur = currentTrackId(s);
+    return cur === `yt:${song.videoId}` || (!!localMatch && cur === localMatch.id);
+  });
   const dlState = useYtDownloads((s) => s.items[song.videoId]);
-  const inLib = useYtInLibrary(song.videoId);
+  const inLib = useYtInLibrary(song.videoId) || !!localMatch;
   const isDone = inLib || dlState?.status === 'done';
   const isBusy =
     !inLib && (dlState?.status === 'downloading' || dlState?.status === 'resolving' || dlState?.status === 'queued');
@@ -110,15 +145,18 @@ export const SongRow = memo(function SongRow({
           {index + 1}
         </Txt>
       ) : null}
-      <Artwork uri={song.thumbnail} seed={song.title} size={48} radius={6} />
+      <Artwork uri={localMatch?.artwork ?? song.thumbnail} fallbackUri={song.thumbnail} seed={song.title} size={48} radius={7} />
       <View style={{ flex: 1, gap: 2 }}>
         <Txt variant="bodyStrong" numberOfLines={1} style={playing && { color: colors.accent }}>
           {song.title}
         </Txt>
-        <Txt variant="caption" numberOfLines={1}>
-          {song.artist}
-          {song.album && song.album !== song.title ? ` · ${song.album}` : ''}
-        </Txt>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {localMatch ? <FormatBadge format={localMatch.format} compact /> : null}
+          <Txt variant="caption" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {song.artist}
+            {song.album && song.album !== song.title ? ` · ${song.album}` : ''}
+          </Txt>
+        </View>
       </View>
       <View style={styles.rightCluster}>
         {isBusy || isDone ? (

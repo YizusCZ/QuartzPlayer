@@ -22,6 +22,8 @@ import { isOffline } from '@/lib/net';
 import { hiRes } from '@/youtube/music';
 import { effectiveRate, NIGHTCORE_RATE, SLOWED_RATE, usePlayer, type RepeatMode } from '@/store/player';
 import type { Track } from '@/library/types';
+import { useSettings } from '@/store/settings';
+import { cancelStems, loadStemsModel, onStemsCommitted, stemsTick } from './stems';
 
 /** Mirrors playback for UI-thread animations (cassette reels, visualizers). */
 /** `at` is the Date.now() when `position` was sampled, so the UI thread can extrapolate exactly. */
@@ -43,6 +45,12 @@ let lastMoveAt = 0;
 /** This phone is a room's guest (`setRoomPlayback`). */
 let following = false;
 let syncPlaying = false;
+/**
+ * Tras una transición inteligente, B suena desde un clip del reproductor: su
+ * posición real es la del reproductor más este desplazamiento (s). Cualquier
+ * carga lo pone a 0; un seek dentro de esa B recarga la canción.
+ */
+let stemOffset = 0;
 
 /** Hook for modules that must re-attach to the player after a source change (EQ). */
 let onLoaded: (() => void) | undefined;
@@ -84,8 +92,10 @@ export async function initEngine() {
   // Emitted by our expo-audio patch; not in its published event map.
   (player.addListener as (event: string, listener: typeof onRemoteCommand) => void)('remoteCommand', onRemoteCommand);
   lockScreenOn = false;
+  onStemsCommitted(onStemsTransition);
 
   await waitHydrated();
+  if (useSettings.getState().smartTransitions) void loadStemsModel();
   // Streamed songs saved before covers were fetched sharp: upgrade them once.
   const lib = useLibrary.getState();
   const blurry = Object.values(lib.remote).filter((t) => t.artwork && hiRes(t.artwork) !== t.artwork);
@@ -364,6 +374,8 @@ function notifyOnce(kind: string, message: string) {
 
 function start(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
   if (!player) return;
+  cancelStems();
+  stemOffset = 0;
   streamFailures = 0;
   resolvingAt = null;
   lastMoveAt = Date.now();
@@ -403,8 +415,17 @@ function start(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
   transport.value = { playing: autoplay, position: at0, duration: t.duration, rate, at: Date.now() };
 }
 
-function onStatus(st: AudioStatus) {
+function onStatus(raw: AudioStatus) {
   if (!player) return;
+  // Posición y duración reales de la canción (ver `stemOffset`).
+  const st =
+    stemOffset > 0
+      ? {
+          ...raw,
+          currentTime: raw.currentTime + stemOffset,
+          duration: raw.duration > 0 ? raw.duration + stemOffset : raw.duration,
+        }
+      : raw;
   const s = state();
   if (pendingSeek != null && st.isLoaded) {
     // Read now, not when loading began: a room's target moved on meanwhile.
@@ -412,7 +433,7 @@ function onStatus(st: AudioStatus) {
     if (at > 0.3) void player.seekTo(at);
     pendingSeek = null;
   }
-  if (s.abA != null && s.abB != null && st.currentTime >= s.abB) void player.seekTo(s.abA);
+  if (s.abA != null && s.abB != null && st.currentTime >= s.abB) seekTo(s.abA);
   if (s.sleepAt && Date.now() >= s.sleepAt) {
     player.pause();
     scheduleSleep(null);
@@ -464,7 +485,66 @@ function onStatus(st: AudioStatus) {
     }
   }
 
+  if (id === loadedId)
+    stemsTick({
+      player,
+      current: t,
+      next: trackOf(s.queue[s.index + 1]),
+      position: st.currentTime,
+      duration: st.duration,
+      playing: st.playing,
+      blocked:
+        roomMode ||
+        following ||
+        clipMode ||
+        !!mask ||
+        s.repeat === 'one' ||
+        s.sleepEndOfTrack ||
+        s.abA != null ||
+        controller != null,
+    });
+
   if (st.didJustFinish) onTrackEnd();
+}
+
+/** Seek dentro de la canción cargada; una B tras transición se recarga en ese punto. */
+function seekTo(sec: number) {
+  if (!player) return;
+  if (stemOffset > 0 && loadedId) {
+    load(loadedId, player.playing, sec);
+    return;
+  }
+  cancelStems();
+  void player.seekTo(sec);
+}
+
+/** La transición inteligente terminó: B ya suena (sin recargar el reproductor). */
+function onStemsTransition(offset: number) {
+  const s = state();
+  const index = s.index + 1;
+  const id = s.queue[index];
+  const t = trackOf(id);
+  if (!player || !t) return;
+  stemOffset = offset;
+  loadedId = id;
+  lastMoveAt = Date.now();
+  set((x) => ({
+    index,
+    duration: t.duration,
+    position: offset,
+    resumeAt: offset,
+    abA: null,
+    abB: null,
+    loadSeq: x.loadSeq + 1,
+  }));
+  transport.value = { ...transport.value, playing: true, position: offset, duration: t.duration, at: Date.now() };
+  if (!mask) useLibrary.getState().recordPlay(id);
+  try {
+    if (lockScreenOn) player.updateLockScreenMetadata(lockScreenMeta(t));
+  } catch {
+    // best-effort
+  }
+  onLoaded?.();
 }
 
 function onTrackEnd() {
@@ -478,7 +558,7 @@ function onTrackEnd() {
     return;
   }
   if (s.repeat === 'one') {
-    void player.seekTo(0);
+    seekTo(0);
     player.play();
     useLibrary.getState().recordPlay(s.queue[s.index]);
   } else if (s.index < s.queue.length - 1) {
@@ -487,7 +567,7 @@ function onTrackEnd() {
     go(0, true);
   } else {
     player.pause();
-    void player.seekTo(0);
+    seekTo(0);
     set({ playing: false, position: 0, resumeAt: 0 });
   }
 }
@@ -573,7 +653,7 @@ export function setRoomPlayback(room: boolean, follow: boolean) {
 /** Where the player really is, straight from the native side (s). While a stream resolves, where it will start. */
 export function playerTime(): number {
   if (resolvingAt != null) return resolvingAt;
-  return player?.currentTime ?? state().position;
+  return player ? player.currentTime + stemOffset : state().position;
 }
 
 /** Milliseconds since the position last moved (a stalled or failed stream keeps growing this). */
@@ -612,7 +692,7 @@ export const Player = {
     }
     if (player.playing) player.pause();
     else {
-      if (s.duration > 0 && s.position >= s.duration - 0.3) void player.seekTo(0);
+      if (s.duration > 0 && s.position >= s.duration - 0.3) seekTo(0);
       player.play();
     }
   },
@@ -659,7 +739,7 @@ export const Player = {
     const s = state();
     const to = Math.max(0, Math.min(sec, s.duration || sec));
     spinKick.value += Math.sign(to - s.position) * Math.min(1, Math.abs(to - s.position) / 60);
-    void player.seekTo(to);
+    seekTo(to);
     set({ position: to, resumeAt: to });
     transport.value = { ...transport.value, position: to, at: Date.now() };
   },

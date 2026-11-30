@@ -64,8 +64,9 @@ export default function About() {
             de la canción. Las letras se guardan en caché.
           </P>
           <P>
-            • Portadas animadas: se busca el álbum en el catálogo de iTunes y se lee su página pública de Apple Music
-            (se envían artista, álbum y título). Los vídeos se transmiten desde los servidores de Apple y gastan datos.
+            • Portadas y artistas en movimiento: se buscan el álbum o el artista en el catálogo público de iTunes y se
+            lee su página pública de Apple Music (solo se envían artista, álbum y título). Los vídeos e imágenes se
+            transmiten desde los servidores de Apple y gastan datos.
           </P>
           <P>
             • Discord: lo que escuchas se comparte con la app de Discord del teléfono. La portada se busca en iTunes

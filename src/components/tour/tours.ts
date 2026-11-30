@@ -90,7 +90,11 @@ export const TOURS: Record<TourId, TourStep[]> = {
       title: 'Dos bibliotecas',
       body: 'Biblioteca local tiene la música de tu teléfono. YouTube Music reproduce en streaming sin guardar nada.',
     },
-    { target: 'home.search', title: 'Buscar', body: 'Busca entre tus canciones, álbumes y artistas.' },
+    {
+      target: 'home.search',
+      title: 'Búsqueda unificada',
+      body: 'Siempre arriba: busca al instante y alterna entre YouTube Music y tu biblioteca local sin volver a escribir.',
+    },
     {
       target: 'home.settings',
       title: 'Ajustes',
@@ -119,7 +123,11 @@ export const TOURS: Record<TourId, TourStep[]> = {
   ],
   youtube: [
     { target: 'home.tabs', title: 'YouTube Music', body: 'Escucha en streaming: necesita internet y no se descarga.' },
-    { target: 'yt.search', title: 'Buscar', body: 'Canciones, artistas, álbumes y listas de YouTube Music.' },
+    {
+      target: 'home.search',
+      title: 'Búsqueda unificada',
+      body: 'Busca canciones, artistas y álbumes alternando entre YouTube Music y tu biblioteca local.',
+    },
     { target: 'yt.chips', title: 'Estados de ánimo', body: 'Filtra la portada por género o momento del día.' },
     {
       title: 'Opciones de cada canción',

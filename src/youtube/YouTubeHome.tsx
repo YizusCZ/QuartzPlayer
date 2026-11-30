@@ -254,17 +254,21 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
           </View>
         )}
         {embedded ? null : <DownloadsButton />}
-        <TourTarget id="yt.search">
+        {embedded ? null : (
           <IconButton
             icon={searching ? 'close' : 'magnify'}
             label={searching ? 'Cerrar búsqueda' : 'Buscar'}
             onPress={() => {
-              setSearching((v) => !v);
-              setQ('');
-              setQuery('');
+              if (searching) {
+                setSearching(false);
+                setQ('');
+                setQuery('');
+              } else {
+                router.push({ pathname: '/search', params: { scope: 'youtube' } });
+              }
             }}
           />
-        </TourTarget>
+        )}
       </View>
 
       {!searching && chips.length ? (

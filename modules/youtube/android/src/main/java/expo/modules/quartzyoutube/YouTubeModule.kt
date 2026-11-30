@@ -386,10 +386,11 @@ class YouTubeModule : Module() {
 
     /**
      * Silent video for the "Vídeo" visualizer (played muted, in sync with the
-     * song's audio): the sharpest progressive video-only stream up to 720p,
+     * song's audio): the sharpest progressive video-only stream up to `maxHeight`
+     * (720p by default, 1080p for the full-screen Canvas),
      * H.264 preferred because every phone decodes it in hardware.
      */
-    AsyncFunction("resolveVideo") Coroutine { id: String ->
+    AsyncFunction("resolveVideo") Coroutine { id: String, maxHeight: Int ->
       withContext(Dispatchers.IO) {
         val info = streamInfo(id)
         // H.264 first: every phone decodes it in hardware, while VP9 / AV1 often
@@ -403,7 +404,7 @@ class YouTubeModule : Module() {
           }
         }
         val video = info.videoOnlyStreams
-          .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height in 1..720 }
+          .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height in 1..maxHeight.coerceIn(360, 1080) }
           .maxWithOrNull(
             compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { codecRank(it.codec) }
               .thenBy { if (it.fps in 1..30) 1 else 0 }

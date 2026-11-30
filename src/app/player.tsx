@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -19,10 +19,16 @@ import {
   type GestureTouchEvent,
 } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   Easing,
+  Extrapolation,
   FadeIn,
+  FadeInDown,
+  FadeOut,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
+  withDecay,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -42,47 +48,57 @@ import {
 import { clearFx, FX, FX_PRESETS, fxSupported, toggleFx } from '@/audio/fx';
 import { CassetteAOD } from '@/components/cassette/CassetteAOD';
 import { CassetteView } from '@/components/cassette/CassetteView';
-import { FormatBadge } from '@/components/ui/FormatBadge';
+import { AmbientBackdrop } from '@/components/AmbientBackdrop';
+import { AudioRouteChip, AudioRoutePanel } from '@/components/AudioRouteChip';
 import { GlassBackdrop } from '@/components/GlassBackdrop';
-import { Icon } from '@/components/ui/Icon';
+import { CanvasMomentPicker } from '@/components/CanvasMomentPicker';
+import { CanvasLookPicker } from '@/components/visualizers/CanvasLook';
+import { prefetchCanvas } from '@/media/canvasPicker';
+import { PlayerDetails } from '@/components/PlayerInsights';
+import { QualityPanel } from '@/components/QualityPanel';
+import { Artwork } from '@/components/ui/Artwork';
+import { FormatBadge } from '@/components/ui/FormatBadge';
+import { Icon, type IconName } from '@/components/ui/Icon';
 import { IconButton } from '@/components/ui/IconButton';
+import { Marquee } from '@/components/ui/Marquee';
 import { SeekBar } from '@/components/ui/SeekBar';
 import { Sheet, SheetItem, SheetTitle } from '@/components/ui/Sheet';
 import { Txt } from '@/components/ui/Txt';
+import { CanvasView, LiveCanvasLyric } from '@/components/visualizers/CanvasView';
 import { ScopeView } from '@/components/visualizers/ScopeView';
 import { MotionCover, prefetchYouTubeVideo, VideoStage } from '@/components/visualizers/VideoStage';
 import { HelpButton, TourTarget, useTourActive, useTourRef } from '@/components/tour/Tour';
 import { songHidden, useGame, useJam } from '@/jam/store';
-import { Marquee } from '@/components/ui/Marquee';
-import type { SearchFilter } from '@/youtube/YouTubeHome';
 import { LyricsView } from '@/components/visualizers/LyricsView';
 import { LedView, MirrorView, RadialView, SpectrumView } from '@/components/visualizers/SpectrumView';
-import { QualityPanel } from '@/components/QualityPanel';
-import { AmbientBackdrop } from '@/components/AmbientBackdrop';
-import { AudioRouteChip, AudioRoutePanel } from '@/components/AudioRouteChip';
 import { tierOf } from '@/library/quality';
 import { formatTime, type Track } from '@/library/types';
 import { useSkinList } from '@/components/cassette/customSkins';
 import { isBuiltinSkin, type CassetteSkinId } from '@/components/cassette/skins';
 import { VUMeterView } from '@/components/visualizers/VUMeterView';
 import { tap } from '@/lib/haptics';
+import { openUnifiedAlbum, openUnifiedArtist } from '@/lib/unifiedCatalog';
 import { useAppActive } from '@/lib/useAppActive';
 import { trackById, useLibrary } from '@/store/library';
 import { currentTrackId, usePlayer } from '@/store/player';
 import { useSettings, VISUALIZERS, type PlayerMode } from '@/store/settings';
 import { MODES } from '@/lib/modes';
 import { useEq } from '@/store/eq';
+import { useStems } from '@/audio/stems';
+import { SplicePhase } from '../../modules/quartz-stems';
 import { useUI } from '@/store/ui';
 import { useMedia } from '@/store/media';
 import { forgetUserFile, pick } from '@/lib/userMedia';
-import { colors, fonts, radius, useAccent, glassOn } from '@/theme';
+import { colors, fonts, glassEdge, glassOn, radius, useAccent } from '@/theme';
 
 type Mode = PlayerMode;
-const HIDE_AFTER = 4000;
+const HIDE_AFTER = 4200;
+/** How much of the details panel peeks under the controls, inviting a scroll. */
+const PEEK = 60;
 const RATES = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
 const SLEEP = [15, 30, 45, 60, 90];
 
-function PlayerDownloadButton({ track }: { track: Track }) {
+const PlayerDownloadButton = memo(function PlayerDownloadButton({ track }: { track: Track }) {
   const videoId = track.uri.replace(/^yt:/, '');
   const dlState = useYtDownloads((s) => s.items[videoId]);
   const inLib = useYtInLibrary(videoId);
@@ -137,14 +153,14 @@ function PlayerDownloadButton({ track }: { track: Track }) {
 
   return (
     <IconButton
-      icon={isDone ? 'check-circle' : 'download'}
-      color={isDone ? colors.accent : colors.text}
+      icon={isDone ? 'check-circle' : 'download-outline'}
+      color={isDone ? colors.accent : 'rgba(255,255,255,0.86)'}
       label={isDone ? 'Guardada en tu biblioteca: tocar para quitarla' : 'Guardar en biblioteca local'}
-      size={24}
+      size={22}
       onPress={handlePress}
     />
   );
-}
+});
 
 /** Guess the song in a room: the player would give the answer away. */
 export default function PlayerScreen() {
@@ -201,40 +217,65 @@ function PlayerView() {
   const aodEnabled = useSettings((x) => x.cassetteAod);
   const aodDelay = useSettings((x) => x.cassetteAodDelay);
   const coverShape = useSettings((x) => x.coverShape);
-  // Warm up the music video while you look at the cover, so Vídeo opens without a wait.
+
   useEffect(() => prefetchYouTubeVideo(track), [track?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The Canvas of this song and the next one is looked up ahead, so switching songs shows it at once.
+  const nextId = usePlayer((s) => s.queue[s.index + 1]);
+  const motionArt = useSettings((x) => x.motionArt);
+  useEffect(() => {
+    if (!motionArt) return;
+    const lib = useLibrary.getState();
+    prefetchCanvas(track ?? undefined);
+    const t = setTimeout(() => prefetchCanvas(nextId ? trackById(lib, nextId) : undefined), 2500);
+    return () => clearTimeout(t);
+  }, [track?.id, nextId, motionArt]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const jamCode = useJam((s) => (s.status === 'joined' ? s.code : null));
   const rightRef = useTourRef('player.right');
   const stageRef = useTourRef('player.stage');
   const toolsRef = useTourRef('player.tools');
 
-  // `mode`: opened to show something specific (a search result's music video).
   const { mode: startMode } = useLocalSearchParams<{ mode?: Mode }>();
-  const [mode, setMode] = useState<Mode>(startMode ?? (playing && autoVisualizer ? lastVisualizer : 'cover'));
+  const [mode, setMode] = useState<Mode>(startMode ?? (autoVisualizer ? lastVisualizer : 'canvas'));
   const [side, setSide] = useState<'A' | 'B'>('A');
-  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const [coverStage, setCoverStage] = useState({ w: 0, h: 0 });
+  const [immersiveStage, setImmersiveStage] = useState({ w: 0, h: 0 });
+  /** Height of the control deck (with its fade), so stages end right above it. */
+  const [deckH, setDeckH] = useState(0);
   const [chrome, setChrome] = useState(true);
   const [sheet, setSheet] = useState<
-    'none' | 'speed' | 'sleep' | 'more' | 'quality' | 'modes' | 'route' | 'artist' | 'fx' | 'video' | 'skins'
+    'none' | 'studio' | 'speed' | 'sleep' | 'more' | 'quality' | 'modes' | 'route' | 'fx' | 'video' | 'skins'
   >('none');
   const [analyzer, setAnalyzer] = useState<AnalyzerMode>('off');
   const [chromeTick, setChromeTick] = useState(0);
   const chromeOpacity = useSharedValue(1);
   const [aod, setAod] = useState(false);
-  /** Pocket mode for the cassette: every touch is ignored until a long press. */
   const [locked, setLocked] = useState(false);
-  /** Where the tape will land while you scrub the cassette (s), or null. */
   const [scrubTo, setScrubTo] = useState<number | null>(null);
   const scrubX = useSharedValue(0);
   const scrubStart = useSharedValue(0);
   const scrubSec = useSharedValue(-1);
 
   const immersive = mode !== 'cover';
+  const fullBleedStage = mode === 'canvas' || mode === 'video';
 
-  // Enter the visualizer as soon as playback starts; each new track starts on side A.
-  // Auto-visualizer fires at most once per opening, only when the user
-  // presses play on the same track, and never after a manual mode pick.
-  // (Track changes briefly flip `playing`, which used to re-trigger it.)
+  /*
+   * Spotify-style page: the controls scroll up and the song's story follows
+   * (artist, song, trivia). Scrolling is our own UI-thread pan, so it never
+   * fights the pull-down-to-close or the sideways mode swipe. Lyrics and the
+   * cassette keep the stage to themselves (they scroll and scrub).
+   */
+  const scrollable = !landscape && mode !== 'lyrics' && mode !== 'cassette';
+  const scrollY = useSharedValue(0);
+  const maxScroll = useSharedValue(0);
+  const panFrom = useSharedValue(0);
+  useEffect(() => {
+    if (scrollable) return;
+    cancelAnimation(scrollY);
+    scrollY.value = 0;
+  }, [scrollable, scrollY]);
+
+  // Auto-visualizer fires at most once per opening, never after a manual mode pick.
   const [prev, setPrev] = useState({ playing, id, auto: false });
   if (prev.playing !== playing || prev.id !== id) {
     const trackChanged = prev.id !== id;
@@ -244,26 +285,25 @@ function PlayerView() {
     if (trackChanged) setSide('A');
   }
 
-  // Controls fade away while a visualizer plays; any touch brings them back.
   const touring = useTourActive();
   const chromeShown = !locked && (chrome || !immersive || !playing || touring);
   const showChrome = useCallback(() => {
     setChrome(true);
     setChromeTick((t) => t + 1);
   }, []);
-  // An open sheet holds the chrome up; the countdown restarts once it closes.
+
   useEffect(() => {
-    if (!chrome || !immersive || !playing || sheet !== 'none') return;
+    if (!chrome || !immersive || mode === 'canvas' || mode === 'lyrics' || !playing || sheet !== 'none') return;
     const t = setTimeout(() => setChrome(false), HIDE_AFTER);
     return () => clearTimeout(t);
-  }, [chrome, immersive, playing, chromeTick, sheet]);
-  useEffect(() => {
-    chromeOpacity.value = withTiming(chromeShown ? 1 : 0, { duration: 280 });
-  }, [chromeShown, chromeOpacity]);
-  const chromeStyle = useAnimatedStyle(() => ({ opacity: chromeOpacity.value }));
+  }, [chrome, immersive, mode, playing, chromeTick, sheet]);
 
-  // Always-on display: after a stretch without touches the cassette drops to a
-  // dim black screen. Any interaction (chromeTick / chrome) restarts the wait.
+  useEffect(() => {
+    chromeOpacity.value = withTiming(chromeShown ? 1 : 0, { duration: 260 });
+  }, [chromeShown, chromeOpacity]);
+  // Reading below the fold always keeps the controls visible.
+  const chromeStyle = useAnimatedStyle(() => ({ opacity: scrollY.value > 4 ? 1 : chromeOpacity.value }));
+
   const aodAllowed = aodEnabled && mode === 'cassette' && sheet === 'none';
   useEffect(() => {
     if (!aodAllowed || aod) return;
@@ -271,6 +311,7 @@ function PlayerView() {
     return () => clearTimeout(t);
   }, [aodAllowed, aod, aodDelay, chrome, chromeTick]);
   const aodShown = aod && aodAllowed;
+
   const wakeFromAod = useCallback(() => {
     setAod(false);
     setChrome(true);
@@ -278,30 +319,32 @@ function PlayerView() {
     tap('select');
   }, []);
 
-  // Analyzer only runs while a signal-driven visualizer is on screen.
-  // Heavy stages (Skia canvases, cassette rasterising, analyzer) wait until the
-  // open animation finishes so the slide-up stays at full frame rate.
   const navigation = useNavigation();
   const [ready, setReady] = useState(false);
-  // Canvases and the analyzer only run while the app is on screen.
   const active = useAppActive();
-  // Nothing on stage changes while the player closes: swapping the video or a
-  // visualizer for the still cover mid-slide is what used to flash.
   const live = ready && active;
+  // The details below the fold mount a beat after the slide-in, so they never cost it a frame.
+  const [detailsOn, setDetailsOn] = useState(false);
+  useEffect(() => {
+    if (!ready || detailsOn) return;
+    const t = setTimeout(() => setDetailsOn(true), 700);
+    return () => clearTimeout(t);
+  }, [ready, detailsOn]);
+
   useEffect(() => {
     const done = () => setReady(true);
     const unsub = navigation.addListener('transitionEnd' as never, done);
-    const fallback = setTimeout(done, 450);
+    const fallback = setTimeout(done, 420);
     return () => {
       unsub();
       clearTimeout(fallback);
     };
   }, [navigation]);
-  const ambient = useSettings((x) => x.ambientShare);
-  // Only the cover and lyrics sit on AmbientShare; every visualizer stays on black.
 
+  const ambient = useSettings((x) => x.ambientShare);
   const showAmbient = ambient && (mode === 'cover' || mode === 'lyrics');
   const needsAnalyzer = live && (VISUALIZERS.find((v) => v.id === mode)?.needsAnalyzer ?? false);
+
   useEffect(() => {
     if (!needsAnalyzer) return;
     let alive = true;
@@ -312,51 +355,61 @@ function PlayerView() {
       setAnalyzer('off');
     };
   }, [needsAnalyzer]);
+
   useEffect(() => {
     if (needsAnalyzer) rearmAnalyzer();
   }, [loadSeq, needsAnalyzer]);
 
   useEffect(() => {
-    // The always-on display keeps the screen lit even when paused.
     if (!((immersive && keepAwake && playing) || aodShown || locked)) return;
-    // Both reject once the activity is gone (closing the player, app backgrounded).
     activateKeepAwakeAsync('quartz-visualizer').catch(() => {});
     return () => void deactivateKeepAwake('quartz-visualizer').catch(() => {});
   }, [immersive, keepAwake, playing, aodShown, locked]);
 
-  const cycleMode = (dir: 1 | -1) => {
-    const i = MODES.findIndex((m) => m.id === mode);
-    setMode(MODES[(i + dir + MODES.length) % MODES.length].id);
-    tap('select');
-  };
-  const flipSide = () => {
+  const cycleMode = useCallback(
+    (dir: 1 | -1) => {
+      const i = MODES.findIndex((m) => m.id === mode);
+      const next = MODES[(i + dir + MODES.length) % MODES.length].id;
+      setMode(next);
+      if (next !== 'cover') useSettings.getState().set({ lastVisualizer: next });
+      tap('select');
+    },
+    [mode],
+  );
+
+  const flipSide = useCallback(() => {
     setSide((s) => (s === 'A' ? 'B' : 'A'));
     tap('medium');
-  };
+  }, []);
 
-  // The stage sits under the floating chrome in immersive mode. Gesture
-  // handler hit-tests past transparent Pressables, so a stage tap would win
-  // and cancel the button press: fail stage gestures that start on the chrome.
-  // The callbacks are worklets because the state manager only works there;
-  // app work hops to JS with scheduleOnRN.
+  const pickMode = useCallback(
+    (m: Mode) => {
+      setMode(m);
+      setPrev((p) => ({ ...p, auto: true }));
+      if (m !== 'cover') useSettings.getState().set({ lastVisualizer: m });
+      showChrome();
+      tap('select');
+    },
+    [showChrome],
+  );
+
   const [chromeZone, setChromeZone] = useState({ top: 0, bottom: Infinity });
   const zoneTop = chromeZone.top;
   const zoneBottom = chromeZone.bottom;
   const skipChrome = (e: GestureTouchEvent, m: GestureStateManager) => {
     'worklet';
     const y = e.allTouches[0]?.absoluteY;
-    if (!immersive || y == null) return;
+    // In the scrolling page the stage zone sits under the controls already.
+    if (!immersive || y == null || scrollable) return;
     if (y < zoneTop || y > zoneBottom) m.fail();
   };
-  // Swipe-down to close follows the finger, then slides the rest of the way
-  // itself (the native close animation is skipped so nothing jumps).
+
   const dragY = useSharedValue(0);
   const dropStyle = useAnimatedStyle(() => ({ transform: [{ translateY: dragY.value }] }));
   const finishClose = () => {
     navigation.setOptions({ animation: 'none' } as never);
     router.back();
   };
-  /** Slides the player away on the UI thread; JS is only told once it is off screen. */
   const slideAway = () => {
     'worklet';
     dragY.set(
@@ -365,14 +418,14 @@ function PlayerView() {
       }),
     );
   };
-  const dismiss = () => slideAway();
+  const dismiss = useCallback(() => slideAway(), []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const onDoubleTap = () => {
     if (mode === 'cassette') flipSide();
   };
   const onSingleTap = () => {
     if (!immersive) return;
     if (mode === 'cassette') {
-      // Tapping the tape is the play/pause button.
       Player.toggle();
       tap('medium');
       showChrome();
@@ -386,10 +439,10 @@ function PlayerView() {
     Player.seek(to);
     tap('select');
   };
-  const cassetteMode = mode === 'cassette';
-  const stageWidth = Math.max(1, stage.w);
 
-  // On the cassette, a sideways drag winds the tape (scrub); elsewhere it changes mode.
+  const cassetteMode = mode === 'cassette';
+  const stageWidth = Math.max(1, immersiveStage.w || coverStage.w || width);
+
   const swipe = Gesture.Pan()
     .onTouchesDown(skipChrome)
     .activeOffsetX(cassetteMode ? [-8, 8] : [-30, 30])
@@ -405,7 +458,6 @@ function PlayerView() {
       if (!cassetteMode) return;
       scrubX.set(e.translationX);
       const d = transport.value.duration;
-      // A full-width drag winds about 40 % of the song.
       const to = Math.max(0, Math.min(d, scrubStart.value + (e.translationX / stageWidth) * d * 0.4));
       const sec = Math.floor(to);
       if (sec !== scrubSec.value) {
@@ -424,6 +476,7 @@ function PlayerView() {
       }
       if (Math.abs(e.translationX) > 60) scheduleOnRN(cycleMode, e.translationX < 0 ? 1 : -1);
     });
+
   const drop = Gesture.Pan()
     .onTouchesDown(skipChrome)
     .activeOffsetY(24)
@@ -434,10 +487,10 @@ function PlayerView() {
     })
     .onEnd((e) => {
       'worklet';
-      // Starts right here on the UI thread: no wait for JS before the slide.
       if (e.translationY > 120 || e.velocityY > 900) slideAway();
       else dragY.set(withSpring(0, { damping: 22, stiffness: 260 }));
     });
+
   const doubleTap = Gesture.Tap()
     .onTouchesDown(skipChrome)
     .numberOfTaps(2)
@@ -451,12 +504,84 @@ function PlayerView() {
       'worklet';
       scheduleOnRN(onSingleTap);
     });
-  const stageGesture = Gesture.Race(swipe, drop, Gesture.Exclusive(doubleTap, singleTap));
 
-  const onStageLayout = (e: LayoutChangeEvent) => {
-    const { width: w, height: h } = e.nativeEvent.layout;
-    setStage((s) => (s.w === w && s.h === h ? s : { w, h }));
+  const stageGesture = mode === 'lyrics' ? swipe : Gesture.Race(swipe, drop, Gesture.Exclusive(doubleTap, singleTap));
+
+  // Scrolling page: taps and the sideways swipe on the stage, the vertical pan on the whole screen.
+  const heroGesture = Gesture.Race(swipe, Gesture.Exclusive(doubleTap, singleTap));
+  const pageScroll = Gesture.Pan()
+    .activeOffsetY([-12, 12])
+    .failOffsetX([-18, 18])
+    .onStart(() => {
+      'worklet';
+      cancelAnimation(scrollY);
+      panFrom.set(scrollY.value);
+    })
+    .onUpdate((e) => {
+      'worklet';
+      const next = panFrom.value - e.translationY;
+      // Pulling down from the top drags the player away, like before.
+      if (panFrom.value <= 1 && next < 0) {
+        scrollY.set(0);
+        dragY.set(-next);
+        return;
+      }
+      const max = maxScroll.value;
+      scrollY.set(next > max ? max + (next - max) * 0.25 : next < 0 ? next * 0.25 : next);
+    })
+    .onEnd((e) => {
+      'worklet';
+      if (dragY.value > 0) {
+        if (dragY.value > 120 || e.velocityY > 900) slideAway();
+        else dragY.set(withSpring(0, { damping: 22, stiffness: 260 }));
+        return;
+      }
+      const max = maxScroll.value;
+      if (scrollY.value < 0) scrollY.set(withSpring(0, { damping: 24, stiffness: 220 }));
+      else if (scrollY.value > max) scrollY.set(withSpring(max, { damping: 24, stiffness: 220 }));
+      else scrollY.set(withDecay({ velocity: -e.velocityY, clamp: [0, max], deceleration: 0.997 }));
+    });
+
+  // Cinematic depth while scrolling: the stage drifts slower than the page and fades to black.
+  const stageDepth = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: -Math.max(0, scrollY.value) * 0.35 },
+      { scale: 1 + interpolate(scrollY.value, [0, height], [0, 0.06], Extrapolation.CLAMP) },
+    ],
+  }));
+  const stageDim = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [0, height * 0.75], [0, 0.88], Extrapolation.CLAMP),
+  }));
+  const pageMove = useAnimatedStyle(() => ({ transform: [{ translateY: -scrollY.value }] }));
+  // Past the controls the top bar turns solid and names the song.
+  const headerSolid = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [height * 0.45, height * 0.7], [0, 1], Extrapolation.CLAMP),
+  }));
+  /** From "Más": glide down to the details (switching off lyrics/cassette, which have none). */
+  const openDetails = () => {
+    setSheet('none');
+    if (!scrollable && !landscape) setMode('canvas');
+    const target = Math.max(0, height - insets.top - 76);
+    setTimeout(() => {
+      scrollY.value = withTiming(Math.min(target, maxScroll.value || target), {
+        duration: 620,
+        easing: Easing.out(Easing.cubic),
+      });
+    }, 120);
   };
+  const headerCenter = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [height * 0.45, height * 0.7], [1, 0], Extrapolation.CLAMP),
+  }));
+
+  const onCoverLayout = useCallback((e: LayoutChangeEvent) => {
+    const { width: w, height: h } = e.nativeEvent.layout;
+    setCoverStage((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, []);
+
+  const onImmersiveLayout = useCallback((e: LayoutChangeEvent) => {
+    const { width: w, height: h } = e.nativeEvent.layout;
+    setImmersiveStage((s) => (s.w === w && s.h === h ? s : { w, h }));
+  }, []);
 
   if (!track) {
     return (
@@ -468,192 +593,286 @@ function PlayerView() {
     );
   }
 
+  if (immersive && aodShown && live) {
+    return <CassetteAOD track={track} side={side} onWake={wakeFromAod} />;
+  }
+
+  const leavePlayerAndGo = (fn: () => void) => {
+    setSheet('none');
+    setTimeout(() => {
+      router.back();
+      fn();
+    }, 60);
+  };
+  const artistKey = track.albumArtist ?? track.artist;
+  const openDedicateForTrack = () => {
+    setSheet('none');
+    useUI.getState().openDedicate(track.id);
+  };
+
+  const tier = tierOf(track.format);
+
+  // Top Header: symmetric 88px left & right zones keep the center album + audio route perfectly centered.
   const topBar = (
     <View
       style={[
         styles.topBar,
-        { paddingTop: insets.top + 4, paddingLeft: insets.left + 4, paddingRight: insets.right + 4 },
+        {
+          paddingTop: insets.top + 4,
+          paddingLeft: insets.left + 8,
+          paddingRight: insets.right + 8,
+        },
       ]}
     >
-      {/* Both sides take the same width so the title and route chip sit on the true centre. */}
       <View style={styles.topSide}>
         <TourTarget id="player.close">
           <IconButton icon="chevron-down" size={28} label="Cerrar reproductor" onPress={dismiss} />
         </TourTarget>
-        <HelpButton tour={mode === 'cassette' ? 'cassette' : mode === 'lyrics' ? 'lyrics' : 'player'} />
       </View>
-      <View style={styles.topCenter}>
-        <View style={styles.statusRow}>
+
+      <Animated.View style={[styles.topCenter, headerCenter]}>
+        <Pressable
+          onPress={() =>
+            jamCode ? router.push('/jam') : leavePlayerAndGo(() => openUnifiedAlbum(track.album, artistKey))
+          }
+          style={styles.albumTrigger}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`Reproduciendo desde ${track.album}`}
+        >
           {jamCode ? (
-            <Pressable
-              onPress={() => router.push('/jam')}
-              style={[styles.roomPill, { backgroundColor: colors.accent }]}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={`Estás en la sala ${jamCode}. Abrir la sala`}
-            >
-              <Icon name="account-group" size={13} color={colors.onAccent} />
+            <View style={[styles.roomPill, { backgroundColor: colors.accent }]}>
+              <Icon name="account-group" size={12} color={colors.onAccent} />
               <Txt style={[styles.roomPillText, { color: colors.onAccent }]}>{jamCode}</Txt>
-            </Pressable>
-          ) : null}
-          <Txt variant="label" numberOfLines={1} style={{ textAlign: 'center', flexShrink: 1 }}>
-            {playing ? 'REPRODUCIENDO' : 'EN PAUSA'} · {index + 1}/{total}
-          </Txt>
-        </View>
+            </View>
+          ) : (
+            <Txt variant="caption" numberOfLines={1} style={styles.topContextLabel}>
+              {track.album} · {index + 1}/{total}
+            </Txt>
+          )}
+        </Pressable>
         <TourTarget id="player.route">
           <AudioRouteChip onPress={() => setSheet('route')} />
         </TourTarget>
-      </View>
+      </Animated.View>
+      <Animated.View pointerEvents="none" style={[styles.compactTitle, { top: insets.top + 4 }, headerSolid]}>
+        <Txt numberOfLines={1} style={styles.compactTitleText}>
+          {track.title}
+        </Txt>
+        <Txt numberOfLines={1} style={styles.compactArtist}>
+          {track.artist}
+        </Txt>
+      </Animated.View>
+
       <View ref={rightRef} collapsable={false} style={[styles.topSide, { justifyContent: 'flex-end' }]}>
-        <IconButton icon="playlist-play" label="Cola" onPress={() => router.push('/queue')} />
-        <IconButton icon="dots-vertical" label="Más" onPress={() => setSheet('more')} />
+        <HelpButton size={20} tour={mode === 'cassette' ? 'cassette' : mode === 'lyrics' ? 'lyrics' : 'player'} />
+        <IconButton icon="dots-vertical" size={22} label="Más opciones" onPress={() => setSheet('more')} />
       </View>
     </View>
   );
 
-  const pickMode = (m: Mode) => {
-    setMode(m);
-    setPrev((p) => ({ ...p, auto: true }));
-    // Remember the last visualizer so the player reopens where you left it.
-    if (m !== 'cover') useSettings.getState().set({ lastVisualizer: m });
-    showChrome();
-    tap('select');
-  };
-  // Pinned modes, plus the current one if it was picked from "Más".
-  const quick = MODES.filter((m) => quickModes.includes(m.id) || m.id === mode);
-  const modeChips = (
-    <TourTarget id="player.modes">
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.modes}
-        style={styles.modesScroll}
-        accessibilityRole="tablist"
-      >
-        {quick.map((m) => (
-          <Pressable
-            key={m.id}
-            onPress={() => pickMode(m.id)}
-            style={[styles.modeChip, mode === m.id && { backgroundColor: colors.accentSoft }]}
-            accessibilityRole="tab"
-            accessibilityLabel={m.label}
-            accessibilityState={{ selected: mode === m.id }}
-          >
-            <Icon name={m.icon} size={20} color={mode === m.id ? colors.accent : colors.textDim} />
-          </Pressable>
-        ))}
-        <Pressable
-          onPress={() => {
-            setSheet('modes');
-            tap('select');
-          }}
-          style={styles.modeChip}
-          accessibilityRole="button"
-          accessibilityLabel="Todos los visualizadores"
-        >
-          <Icon name="view-grid-outline" size={20} color={colors.textDim} />
-        </Pressable>
-      </ScrollView>
-    </TourTarget>
-  );
-
-  const tier = tierOf(track.format);
-  const info = (
-    <TourTarget id="player.info" style={{ gap: 6 }}>
-      <View style={styles.titleRow}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Marquee variant="title" text={track.title} />
-          <Pressable
-            onPress={() => {
-              tap('select');
-              setSheet('artist');
-            }}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel={`${track.artist}, ${track.album}. Ir al artista o al álbum`}
-          >
-            <Txt variant="body" numberOfLines={1} style={{ color: colors.textDim }}>
-              {track.artist} — {track.album}
+  // Cassette-only floating quick tools right under the top bar (never expands the bottom deck)
+  const cassetteQuickStrip =
+    mode === 'cassette' ? (
+      <View style={styles.cassetteFloatRow}>
+        <TourTarget id="tool.flip">
+          <Pressable onPress={flipSide} style={styles.cassetteMiniPill} accessibilityRole="button">
+            <Icon name="rotate-3d-variant" size={14} color={colors.accent} />
+            <Txt variant="caption" style={styles.cassetteMiniText}>
+              Lado {side}
             </Txt>
           </Pressable>
+        </TourTarget>
+        <TourTarget id="tool.skins">
+          <Pressable onPress={() => setSheet('skins')} style={styles.cassetteMiniPill} accessibilityRole="button">
+            <Icon name="palette-swatch-outline" size={14} color="rgba(255,255,255,0.84)" />
+            <Txt variant="caption" style={styles.cassetteMiniText}>
+              Estilo
+            </Txt>
+          </Pressable>
+        </TourTarget>
+        <TourTarget id="tool.lock">
+          <Pressable
+            onPress={() => {
+              setLocked(true);
+              tap('medium');
+            }}
+            style={styles.cassetteMiniPill}
+            accessibilityRole="button"
+          >
+            <Icon name="lock-outline" size={14} color="rgba(255,255,255,0.84)" />
+            <Txt variant="caption" style={styles.cassetteMiniText}>
+              Bolsillo
+            </Txt>
+          </Pressable>
+        </TourTarget>
+        {aodEnabled ? (
+          <TourTarget id="tool.aod">
+            <Pressable
+              onPress={() => {
+                setAod(true);
+                tap('medium');
+              }}
+              style={styles.cassetteMiniPill}
+              accessibilityRole="button"
+            >
+              <Icon name="power-sleep" size={14} color="rgba(255,255,255,0.84)" />
+              <Txt variant="caption" style={styles.cassetteMiniText}>
+                AOD
+              </Txt>
+            </Pressable>
+          </TourTarget>
+        ) : null}
+      </View>
+    ) : null;
+
+  // Clean, bounded, symmetrical lower control deck (~256dp total height)
+  const controlDeck = (
+    <View
+      style={[
+        styles.deck,
+        {
+          paddingHorizontal: 20 + Math.max(insets.left, insets.right),
+          paddingBottom: Math.max(insets.bottom, 8) + (scrollable ? PEEK + 4 : 6),
+          maxWidth: landscape ? 520 : 600,
+        },
+      ]}
+    >
+      {mode === 'canvas' ? <LiveCanvasLyric track={track} onPress={() => pickMode('lyrics')} /> : null}
+
+      {/* 1. Song Title, Artist, Format Badge & Heart Favorite */}
+      <TourTarget id="player.info" style={styles.fullWidth}>
+        <View style={styles.titleRow}>
+          {immersive ? (
+            <Pressable
+              onPress={() => pickMode('cover')}
+              style={styles.miniThumbWrap}
+              accessibilityRole="button"
+              accessibilityLabel="Ver carátula grande"
+            >
+              <Artwork uri={track.artwork} seed={track.album} size={46} radius={8} />
+            </Pressable>
+          ) : null}
+
+          <View style={styles.titleMeta}>
+            <Marquee variant="title" text={track.title} style={styles.cinemaTitle} />
+            <View style={styles.artistQualityRow}>
+              <Pressable
+                onPress={() => {
+                  tap('select');
+                  leavePlayerAndGo(() => openUnifiedArtist(artistKey));
+                }}
+                hitSlop={6}
+                style={{ flexShrink: 1 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Ir al artista ${track.artist}`}
+              >
+                <Txt variant="body" numberOfLines={1} style={styles.artistName}>
+                  {track.artist}
+                </Txt>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  tap('select');
+                  setSheet('quality');
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={`Calidad: ${tier.name}`}
+              >
+                <FormatBadge format={track.format} compact />
+              </Pressable>
+            </View>
+          </View>
+
+          <View style={styles.titleActions}>
+            {track.source === 'youtube' ? <PlayerDownloadButton track={track} /> : null}
+            <IconButton
+              icon={fav ? 'heart' : 'heart-outline'}
+              color={fav ? colors.accent : '#FFFFFF'}
+              size={25}
+              label={fav ? 'Quitar de favoritas' : 'Añadir a favoritas'}
+              onPress={() => {
+                tap('medium');
+                useLibrary.getState().toggleFavorite(track.id);
+              }}
+            />
+          </View>
         </View>
-        {track.source === 'youtube' ? <PlayerDownloadButton track={track} /> : null}
-        <IconButton
-          icon={fav ? 'heart' : 'heart-outline'}
-          color={fav ? colors.accent : colors.textDim}
-          label={fav ? 'Quitar de favoritas' : 'Añadir a favoritas'}
-          onPress={() => useLibrary.getState().toggleFavorite(track.id)}
+      </TourTarget>
+
+      {/* 2. Progress SeekBar */}
+      <TourTarget id="player.seek" style={styles.fullWidth}>
+        <SeekBar />
+      </TourTarget>
+
+      {/* 3. Primary Transport */}
+      <TourTarget id="player.controls" style={styles.fullWidth}>
+        <Transport onInteract={showChrome} />
+      </TourTarget>
+
+      {/* 4. Visualizer Selector + Sound Effects / Dedicate / Queue Row */}
+      <View ref={toolsRef} collapsable={false} style={styles.modesAndToolsRow}>
+        <VisualizerStrip
+          mode={mode}
+          quickModes={quickModes}
+          onPickMode={pickMode}
+          onOpenAll={() => {
+            tap('select');
+            setSheet('modes');
+          }}
+        />
+        <QuickToolsCluster
+          showVideoBtn={mode === 'canvas' || mode === 'video'}
+          onVideo={() => setSheet('video')}
+          onStudio={() => setSheet('studio')}
+          onQueue={() => router.push('/queue')}
         />
       </View>
-      <Pressable
-        onPress={() => setSheet('quality')}
-        style={styles.qualityRow}
-        accessibilityRole="button"
-        accessibilityLabel={`Calidad: ${tier.name}. Ver detalles`}
-      >
-        {/* Just the format: tapping it opens the full quality details. */}
-        <FormatBadge format={track.format} />
-      </Pressable>
-    </TourTarget>
+    </View>
   );
 
-  const controls = (
-    <TourTarget id="player.controls">
-      <Transport onInteract={showChrome} />
-    </TourTarget>
-  );
-  const seekBar = (
-    <TourTarget id="player.seek">
-      <SeekBar />
-    </TourTarget>
-  );
-  const tools = (
-    <Tools
-      mode={mode}
-      onSheet={setSheet}
-      onFlip={flipSide}
-      side={side}
-      onInteract={showChrome}
-      onAod={aodEnabled ? () => (setAod(true), tap('medium')) : undefined}
-      onVideo={() => setSheet('video')}
-      onLock={() => {
-        setLocked(true);
-        tap('medium');
-      }}
-      onSkins={() => setSheet('skins')}
-      hasVideo={track.source === 'youtube'}
-      onWatch={() => pickMode('video')}
-    />
-  );
+  // Cover stage sizing (strictly isolated from immersiveStage so switching modes never jumps)
+  const fallbackCover = Math.max(120, Math.floor(Math.min(width - 56, height * 0.38, 340)));
+  const coverSize =
+    coverStage.w > 0 && coverStage.h > 0
+      ? Math.max(120, Math.floor(Math.min(coverStage.w - 48, coverStage.h - 24, 420)))
+      : fallbackCover;
+  const coverRadius = coverShape === 'round' ? coverSize / 2 : coverShape === 'square' ? 6 : radius.lg;
 
-  const coverSize = Math.min(stage.w - 32, stage.h - 16, 520);
-  const coverRadius = coverShape === 'round' ? coverSize / 2 : coverShape === 'square' ? 4 : radius.lg;
-  const stageView =
-    stage.w > 0 ? (
-      mode === 'cover' || !live ? (
+  const immersiveView =
+    immersiveStage.w > 0 && immersiveStage.h > 0 ? (
+      mode === 'canvas' ? (
+        // Mounted from the first frame (its waiting shot fills the stage while the
+        // player slides in); the footage itself starts once the slide is over.
+        <CanvasView track={track} width={immersiveStage.w} height={immersiveStage.h} active={live} />
+      ) : !live ? (
         <View style={styles.center}>
-          <Animated.View entering={FadeIn} style={[styles.coverShadow, { borderRadius: coverRadius }]}>
-            <MotionCover track={track} size={coverSize} radius={coverRadius} active={live} />
-          </Animated.View>
+          <Artwork
+            uri={track.artwork}
+            seed={track.album}
+            size={Math.min(immersiveStage.w - 48, 280)}
+            radius={radius.lg}
+          />
         </View>
-      ) : mode === 'cassette' ? (
-        <CassetteView track={track} width={stage.w} height={stage.h} side={side} drag={scrubX} />
-      ) : mode === 'lyrics' ? (
-        <LyricsView track={track} width={stage.w} height={stage.h} />
       ) : mode === 'video' ? (
-        <VideoStage track={track} width={stage.w} height={stage.h} onAdd={() => setSheet('video')} />
+        <VideoStage track={track} width={immersiveStage.w} height={immersiveStage.h} onAdd={() => setSheet('video')} />
+      ) : mode === 'cassette' ? (
+        <CassetteView track={track} width={immersiveStage.w} height={immersiveStage.h} side={side} drag={scrubX} />
+      ) : mode === 'lyrics' ? (
+        <LyricsView track={track} width={immersiveStage.w} height={immersiveStage.h} />
       ) : mode === 'spectrum' ? (
-        <SpectrumView width={stage.w} height={stage.h} />
+        <SpectrumView width={immersiveStage.w} height={immersiveStage.h} />
       ) : mode === 'led' ? (
-        <LedView width={stage.w} height={stage.h} />
+        <LedView width={immersiveStage.w} height={immersiveStage.h} />
       ) : mode === 'mirror' ? (
-        <MirrorView width={stage.w} height={stage.h} />
+        <MirrorView width={immersiveStage.w} height={immersiveStage.h} />
       ) : mode === 'radial' ? (
-        <RadialView width={stage.w} height={stage.h} artwork={track.artwork} />
+        <RadialView width={immersiveStage.w} height={immersiveStage.h} artwork={track.artwork} />
       ) : mode === 'vu' ? (
-        <VUMeterView width={stage.w} height={stage.h} />
+        <VUMeterView width={immersiveStage.w} height={immersiveStage.h} />
       ) : (
-        <ScopeView width={stage.w} height={stage.h} />
+        <ScopeView width={immersiveStage.w} height={immersiveStage.h} />
       )
     ) : null;
 
@@ -666,70 +885,23 @@ function PlayerView() {
       </View>
     ) : null;
 
-  /** Leaves the player and opens a library page (after the sheet has closed). */
-  const goTo = (params: { filter: string; value: string; title: string }) => {
-    setSheet('none');
-    setTimeout(() => {
-      router.back();
-      router.push({ pathname: '/songs', params });
-    }, 60);
-  };
-  const goYouTube = (q: string, filter: SearchFilter) => {
-    setSheet('none');
-    setTimeout(() => {
-      router.back();
-      router.push({ pathname: '/youtube', params: { q, filter } });
-    }, 60);
-  };
-  const albumKey = `${track.albumArtist ?? track.artist}\u0000${track.album}`;
-  const artistKey = track.albumArtist ?? track.artist;
-
   const sheets = (
     <>
-      <Sheet visible={sheet === 'artist'} onClose={() => setSheet('none')}>
-        <SheetTitle sub={track.album}>{track.artist}</SheetTitle>
-        {sheet === 'artist' && inLibrary(artistKey) ? (
-          <>
-            <Txt variant="label" style={styles.sheetLabel}>
-              EN TU BIBLIOTECA
-            </Txt>
-            <SheetItem
-              icon="account-music"
-              label="Ir al artista"
-              detail={artistKey}
-              onPress={() => goTo({ filter: 'artist', value: artistKey, title: artistKey })}
-            />
-            <SheetItem
-              icon="album"
-              label="Ir al álbum"
-              detail={track.album}
-              onPress={() => goTo({ filter: 'album', value: albumKey, title: track.album })}
-            />
-          </>
-        ) : null}
-        <Txt variant="label" style={styles.sheetLabel}>
-          EN YOUTUBE MUSIC
-        </Txt>
-        <SheetItem
-          icon="youtube"
-          label="Buscar al artista"
-          detail={track.artist}
-          onPress={() => goYouTube(track.artist, 'Todo')}
-        />
-        <SheetItem
-          icon="album"
-          label="Buscar el álbum"
-          detail={track.album}
-          onPress={() => goYouTube(`${track.album} ${track.artist}`, 'Álbumes')}
-        />
-      </Sheet>
+      <StudioSheet
+        visible={sheet === 'studio'}
+        onClose={() => setSheet('none')}
+        onSpeed={() => setSheet('speed')}
+        onFx={() => setSheet('fx')}
+        onSleep={() => setSheet('sleep')}
+        onVideo={() => setSheet('video')}
+      />
       <SpeedSheet visible={sheet === 'speed'} onClose={() => setSheet('none')} onEffects={() => setSheet('fx')} />
       <FxSheet visible={sheet === 'fx'} onClose={() => setSheet('none')} />
       <SkinSheet visible={sheet === 'skins'} onClose={() => setSheet('none')} />
       <VideoSheet visible={sheet === 'video'} onClose={() => setSheet('none')} track={track} />
       <SleepSheet visible={sheet === 'sleep'} onClose={() => setSheet('none')} />
       <Sheet visible={sheet === 'modes'} onClose={() => setSheet('none')}>
-        <SheetTitle sub="★ fija el visualizador en la barra">Visualizadores</SheetTitle>
+        <SheetTitle sub="★ fija tus visualizadores favoritos en la barra">Visualizadores</SheetTitle>
         <ScrollView contentContainerStyle={styles.modeGrid}>
           {MODES.map((m) => {
             const pinned = quickModes.includes(m.id);
@@ -766,7 +938,7 @@ function PlayerView() {
                     const next = cur.includes(m.id) ? cur.filter((q) => q !== m.id) : [...cur, m.id];
                     useSettings
                       .getState()
-                      .set({ quickModes: MODES.map((x) => x.id).filter((id) => next.includes(id)) });
+                      .set({ quickModes: MODES.map((x) => x.id).filter((qId) => next.includes(qId)) });
                   }}
                   accessibilityRole="switch"
                   accessibilityState={{ checked: pinned }}
@@ -797,6 +969,17 @@ function PlayerView() {
       </Sheet>
       <Sheet visible={sheet === 'more'} onClose={() => setSheet('none')}>
         <SheetTitle sub={track.artist}>{track.title}</SheetTitle>
+        <SheetItem
+          icon="email-heart-outline"
+          label="Dedicar esta canción…"
+          detail="Postal musical"
+          onPress={openDedicateForTrack}
+        />
+        <SheetItem
+          icon="cards-heart-outline"
+          label="Ver mis dedicatorias"
+          onPress={() => leavePlayerAndGo(() => router.push('/dedications'))}
+        />
         {track.source === 'youtube'
           ? (() => {
               const videoId = track.uri.replace(/^yt:/, '');
@@ -840,6 +1023,11 @@ function PlayerView() {
             })()
           : null}
         <SheetItem
+          icon="book-open-page-variant-outline"
+          label="Sobre el artista, canción y datos curiosos"
+          onPress={openDetails}
+        />
+        <SheetItem
           icon="information-outline"
           label="Información técnica"
           onPress={() => (setSheet('none'), router.push({ pathname: '/info', params: { id: track.id } }))}
@@ -850,16 +1038,27 @@ function PlayerView() {
           onPress={() => (setSheet('none'), useUI.getState().pickPlaylist([track.id]))}
         />
         <SheetItem
+          icon="account-music"
+          label="Ir al artista"
+          detail={artistKey}
+          onPress={() => leavePlayerAndGo(() => openUnifiedArtist(artistKey))}
+        />
+        <SheetItem
           icon="album"
           label="Ir al álbum"
-          onPress={() => goTo({ filter: 'album', value: albumKey, title: track.album })}
+          detail={track.album}
+          onPress={() => leavePlayerAndGo(() => openUnifiedAlbum(track.album, artistKey))}
+        />
+        <SheetItem
+          icon="movie-plus-outline"
+          label="Elegir GIF o vídeo corto (Canvas)…"
+          onPress={() => setSheet('video')}
         />
         <SheetItem
           icon="image-edit-outline"
           label="Cambiar portada…"
           onPress={() => {
             setSheet('none');
-            // Let this sheet finish closing before the next one opens.
             setTimeout(() => useUI.getState().openCover(track.id), 300);
           }}
         />
@@ -877,45 +1076,188 @@ function PlayerView() {
     </>
   );
 
-  /* ── immersive (visualizer) layout: stage fills the screen, chrome floats ── */
-  // While the chrome is hidden its areas only bring it back: touches must not
-  // fall through to the invisible buttons or to lyrics lines (which seek).
   const chromeCatcher = chromeShown ? null : (
     <Pressable style={StyleSheet.absoluteFill} onPress={showChrome} accessibilityLabel="Mostrar controles" />
   );
-  // The backdrop is the first child of both layouts, so switching between the
-  // cover and a visualizer keeps it mounted: it only fades, never restarts.
+
   const backdrop =
     ambient && active ? (
       <AmbientLayer uri={track.artwork} visible={showAmbient} still={!ready || !showAmbient} />
     ) : null;
 
-  if (immersive && aodShown && live) {
-    return <CassetteAOD track={track} side={side} onWake={wakeFromAod} />;
+  /* ── Scrolling page (portrait, every mode but lyrics and cassette) ── */
+  if (scrollable) {
+    const details = detailsOn ? (
+      <PlayerDetails
+        track={track}
+        bottomInset={insets.bottom}
+        onOpenArtist={() => leavePlayerAndGo(() => openUnifiedArtist(artistKey))}
+        onOpenAlbum={() => leavePlayerAndGo(() => openUnifiedAlbum(track.album, artistKey))}
+        onDedicate={openDedicateForTrack}
+        onOpenDedicationsVault={() => leavePlayerAndGo(() => router.push('/dedications'))}
+      />
+    ) : null;
+
+    return (
+      <GestureDetector gesture={pageScroll}>
+        <Animated.View style={[styles.screen, dropStyle]}>
+          {glassOn ? <GlassBackdrop /> : null}
+          {backdrop}
+
+          {immersive ? (
+            <Animated.View style={[StyleSheet.absoluteFill, stageDepth]}>
+              <View
+                style={[
+                  StyleSheet.absoluteFill,
+                  !fullBleedStage && {
+                    paddingTop: insets.top + 58,
+                    paddingBottom: deckH ? deckH - 12 : insets.bottom + 268 + PEEK,
+                    paddingLeft: insets.left,
+                    paddingRight: insets.right,
+                  },
+                ]}
+              >
+                <View ref={stageRef} style={{ flex: 1 }} onLayout={onImmersiveLayout} collapsable={false}>
+                  {immersiveView}
+                </View>
+              </View>
+              {fullBleedStage ? (
+                <>
+                  <LinearGradient
+                    pointerEvents="none"
+                    colors={['rgba(0,0,0,0.38)', 'rgba(0,0,0,0)']}
+                    start={{ x: 0, y: 0.5 }}
+                    end={{ x: 1, y: 0.5 }}
+                    style={[styles.vignette, { left: 0 }]}
+                  />
+                  <LinearGradient
+                    pointerEvents="none"
+                    colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.38)']}
+                    start={{ x: 0, y: 0.5 }}
+                    end={{ x: 1, y: 0.5 }}
+                    style={[styles.vignette, { right: 0 }]}
+                  />
+                </>
+              ) : null}
+            </Animated.View>
+          ) : null}
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dim, stageDim]} />
+
+          {simNote}
+          <MixingChip />
+
+          <Animated.View style={[styles.page, pageMove]}>
+            <View style={{ height }}>
+              {immersive ? (
+                <GestureDetector gesture={heroGesture}>
+                  <View style={StyleSheet.absoluteFill} collapsable={false} />
+                </GestureDetector>
+              ) : (
+                <View
+                  style={[
+                    styles.coverBody,
+                    { paddingTop: insets.top + 60, paddingBottom: deckH ? deckH - 20 : insets.bottom + 286 + PEEK },
+                  ]}
+                >
+                  <GestureDetector gesture={heroGesture}>
+                    <View ref={stageRef} style={styles.coverStageBox} onLayout={onCoverLayout} collapsable={false}>
+                      {coverStage.w > 0 && coverStage.h > 0 ? (
+                        <Animated.View
+                          key={track.id}
+                          entering={COVER_IN}
+                          style={[styles.coverShadow, { borderRadius: coverRadius }]}
+                        >
+                          <MotionCover track={track} size={coverSize} radius={coverRadius} active={live} />
+                        </Animated.View>
+                      ) : null}
+                    </View>
+                  </GestureDetector>
+                </View>
+              )}
+
+              <Animated.View
+                style={[styles.floatBottom, chromeStyle]}
+                pointerEvents="box-none"
+                onLayout={(e) => {
+                  const h = Math.round(e.nativeEvent.layout.height);
+                  setDeckH((d) => (Math.abs(d - h) < 2 ? d : h));
+                }}
+              >
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={
+                    immersive
+                      ? ['rgba(11,11,12,0)', 'rgba(11,11,12,0.78)', 'rgba(11,11,12,0.96)']
+                      : ['rgba(11,11,12,0)', 'rgba(11,11,12,0)']
+                  }
+                  locations={[0, 0.34, 1]}
+                  style={StyleSheet.absoluteFill}
+                />
+                <View style={{ paddingTop: 36, width: '100%' }}>{controlDeck}</View>
+                {chromeCatcher}
+              </Animated.View>
+            </View>
+
+            <View
+              style={{ marginTop: -PEEK, zIndex: 5 }}
+              onLayout={(e) => {
+                maxScroll.value = Math.max(0, e.nativeEvent.layout.height - PEEK);
+              }}
+            >
+              {details}
+            </View>
+          </Animated.View>
+
+          <Animated.View style={[styles.floatTop, chromeStyle]} pointerEvents="box-none">
+            <LinearGradient
+              pointerEvents="none"
+              colors={['rgba(11,11,12,0.82)', 'rgba(11,11,12,0)']}
+              style={StyleSheet.absoluteFill}
+            />
+            <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dim, headerSolid]} />
+            {topBar}
+            {chromeCatcher}
+          </Animated.View>
+
+          {sheets}
+          {locked ? <LockOverlay onUnlock={() => setLocked(false)} /> : null}
+        </Animated.View>
+      </GestureDetector>
+    );
   }
+
+  /* ── Immersive layout without the scrolling page: Lyrics, Cassette, landscape ── */
   if (immersive) {
     return (
       <Animated.View style={[styles.screen, dropStyle]}>
         {glassOn ? <GlassBackdrop /> : null}
         {backdrop}
+
         <GestureDetector gesture={stageGesture}>
           <View
             style={[
               StyleSheet.absoluteFill,
-              {
-                paddingTop: insets.top,
-                paddingBottom: insets.bottom,
+              !fullBleedStage && {
+                paddingTop: insets.top + (cassetteMode ? 90 : 58),
+                paddingBottom: landscape
+                  ? insets.bottom + 16
+                  : Number.isFinite(zoneBottom)
+                    ? Math.max(insets.bottom + 200, height - zoneBottom - 16)
+                    : insets.bottom + 268,
                 paddingLeft: insets.left,
                 paddingRight: insets.right,
               },
             ]}
           >
-            <View ref={stageRef} style={{ flex: 1 }} onLayout={onStageLayout} collapsable={false}>
-              {stageView}
+            <View ref={stageRef} style={{ flex: 1 }} onLayout={onImmersiveLayout} collapsable={false}>
+              {immersiveView}
             </View>
           </View>
         </GestureDetector>
+
         {simNote}
+        <MixingChip />
+
         {scrubTo != null && cassetteMode ? (
           <View style={styles.scrub} pointerEvents="none">
             <Icon
@@ -928,6 +1270,7 @@ function PlayerView() {
             </Txt>
           </View>
         ) : null}
+
         <Animated.View
           style={[styles.floatTop, chromeStyle]}
           pointerEvents="box-none"
@@ -936,10 +1279,12 @@ function PlayerView() {
             setChromeZone((z) => (z.top === top ? z : { ...z, top }));
           }}
         >
-          <LinearGradient colors={['rgba(11,11,12,0.92)', 'rgba(11,11,12,0)']} style={StyleSheet.absoluteFill} />
+          <LinearGradient colors={['rgba(10,10,14,0.88)', 'rgba(10,10,14,0)']} style={StyleSheet.absoluteFill} />
           {topBar}
+          {cassetteQuickStrip}
           {chromeCatcher}
         </Animated.View>
+
         <Animated.View
           style={[styles.floatBottom, chromeStyle]}
           pointerEvents="box-none"
@@ -949,69 +1294,237 @@ function PlayerView() {
           }}
         >
           <LinearGradient
-            colors={['rgba(11,11,12,0)', 'rgba(11,11,12,0.94)', colors.base]}
-            locations={[0, 0.35, 1]}
+            pointerEvents="none"
+            colors={['rgba(10,10,14,0)', 'rgba(10,10,14,0.92)', colors.base]}
+            locations={[0, 0.28, 1]}
             style={StyleSheet.absoluteFill}
           />
-          <View
-            style={{
-              paddingHorizontal: 20 + Math.max(insets.left, insets.right),
-              paddingBottom: insets.bottom + 10,
-              paddingTop: 40,
-              gap: 10,
-              maxWidth: landscape ? 720 : undefined,
-              alignSelf: 'center',
-              width: '100%',
-            }}
-          >
-            {info}
-            {seekBar}
-            {controls}
-            <View ref={toolsRef} collapsable={false} style={styles.toolsRow}>
-              {tools}
-            </View>
-            {modeChips}
-          </View>
+          <View style={{ paddingTop: 28, width: '100%' }}>{controlDeck}</View>
           {chromeCatcher}
         </Animated.View>
+
         {sheets}
         {locked ? <LockOverlay onUnlock={() => setLocked(false)} /> : null}
       </Animated.View>
     );
   }
 
-  /* ── cover layout (Walkman-style now playing) ── */
+  /* ── Carátula (Cover) layout: crisp 1:1 square artwork + clean control deck ── */
   return (
     <Animated.View style={[styles.screen, dropStyle]}>
       {glassOn ? <GlassBackdrop /> : null}
       {backdrop}
       {topBar}
-      <View style={[{ flex: 1 }, landscape && { flexDirection: 'row' }]}>
+      <View style={[styles.coverBody, landscape && { flexDirection: 'row', alignItems: 'center' }]}>
         <GestureDetector gesture={stageGesture}>
-          <View ref={stageRef} style={{ flex: landscape ? 1 : 1.25 }} onLayout={onStageLayout} collapsable={false}>
-            {stageView}
+          <View
+            ref={stageRef}
+            style={[styles.coverStageBox, landscape && { height: '100%' }]}
+            onLayout={onCoverLayout}
+            collapsable={false}
+          >
+            {coverStage.w > 0 && coverStage.h > 0 ? (
+              <Animated.View
+                key={track.id}
+                entering={COVER_IN}
+                style={[styles.coverShadow, { borderRadius: coverRadius }]}
+              >
+                <MotionCover track={track} size={coverSize} radius={coverRadius} active={live} />
+              </Animated.View>
+            ) : null}
           </View>
         </GestureDetector>
-        <View
-          style={[
-            styles.panel,
-            { paddingBottom: insets.bottom + 12, paddingRight: 20 + insets.right },
-            landscape && { flex: 1, justifyContent: 'center' },
-          ]}
-        >
-          {info}
-          {seekBar}
-          {controls}
-          <View ref={toolsRef} collapsable={false} style={styles.toolsRow}>
-            {tools}
-          </View>
-          {modeChips}
-        </View>
+        <View style={landscape ? { flex: 1, justifyContent: 'center' } : styles.fullWidth}>{controlDeck}</View>
       </View>
       {sheets}
     </Animated.View>
   );
 }
+
+/** Compact, single-line visualizer selector strip (`flexGrow: 0` so height is strictly bounded). */
+const VisualizerStrip = memo(function VisualizerStrip({
+  mode,
+  quickModes,
+  onPickMode,
+  onOpenAll,
+}: {
+  mode: Mode;
+  quickModes: Mode[];
+  onPickMode: (m: Mode) => void;
+  onOpenAll: () => void;
+}) {
+  const quick = MODES.filter((m) => quickModes.includes(m.id) || m.id === mode);
+  return (
+    <TourTarget id="player.modes" style={{ flex: 1, minWidth: 0 }}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.modesScroll}
+        contentContainerStyle={styles.modesContent}
+        accessibilityRole="tablist"
+      >
+        {quick.map((m) => {
+          const on = mode === m.id;
+          return (
+            <Pressable
+              key={m.id}
+              onPress={() => onPickMode(m.id)}
+              style={[styles.modeChip, on && { backgroundColor: colors.accent }]}
+              hitSlop={3}
+              accessibilityRole="tab"
+              accessibilityLabel={m.label}
+              accessibilityState={{ selected: on }}
+            >
+              <Icon name={m.icon} size={18} color={on ? colors.onAccent : 'rgba(255,255,255,0.66)'} />
+            </Pressable>
+          );
+        })}
+        <View style={styles.trayRule} />
+        <Pressable
+          onPress={onOpenAll}
+          style={styles.modeChip}
+          hitSlop={3}
+          accessibilityRole="button"
+          accessibilityLabel="Todos los visualizadores"
+        >
+          <Icon name="dots-horizontal" size={20} color="rgba(255,255,255,0.66)" />
+        </Pressable>
+      </ScrollView>
+    </TourTarget>
+  );
+});
+
+/** Right-side aligned cluster of quick action buttons: GIF (when applicable), Sound Effects, Dedicate, Queue. */
+const QuickToolsCluster = memo(function QuickToolsCluster({
+  showVideoBtn,
+  onVideo,
+  onStudio,
+  onQueue,
+}: {
+  showVideoBtn: boolean;
+  onVideo: () => void;
+  onStudio: () => void;
+  onQueue: () => void;
+}) {
+  const rate = usePlayer((s) => s.rate);
+  const fxOn = usePlayer((s) => s.fx.length > 0 || s.nightcore || s.slowed);
+  const eqOn = useEq((s) => s.enabled);
+  const sleepOn = usePlayer((s) => !!s.sleepAt || s.sleepEndOfTrack);
+  const abOn = usePlayer((s) => s.abA != null);
+  const studioActive = fxOn || eqOn || sleepOn || abOn || rate !== 1;
+
+  return (
+    <View style={styles.toolsCluster}>
+      {/* Sound tools stand apart from the visual modes. */}
+      <View style={styles.toolsRule} />
+      {showVideoBtn ? (
+        <TourTarget id="tool.video">
+          <Pressable
+            onPress={() => {
+              tap('select');
+              onVideo();
+            }}
+            style={styles.toolCircle}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel="Personalizar GIF o vídeo"
+          >
+            <Icon name="movie-edit-outline" size={21} color="rgba(255,255,255,0.84)" />
+          </Pressable>
+        </TourTarget>
+      ) : null}
+
+      <TourTarget id="tool.fx">
+        <Pressable
+          onPress={() => {
+            tap('select');
+            onStudio();
+          }}
+          style={[styles.toolCircle, studioActive && { backgroundColor: colors.accentSoft }]}
+          hitSlop={4}
+          accessibilityRole="button"
+          accessibilityLabel={studioActive ? 'Efectos de sonido (activos)' : 'Efectos de sonido'}
+        >
+          <Icon
+            name="tune-vertical-variant"
+            size={21}
+            color={studioActive ? colors.accent : 'rgba(255,255,255,0.86)'}
+          />
+          {studioActive ? <View style={[styles.studioDot, { backgroundColor: colors.accent }]} /> : null}
+        </Pressable>
+      </TourTarget>
+
+      <Pressable
+        onPress={() => {
+          tap('select');
+          onQueue();
+        }}
+        style={styles.toolCircle}
+        hitSlop={4}
+        accessibilityRole="button"
+        accessibilityLabel="Cola de reproducción"
+      >
+        <Icon name="playlist-music-outline" size={22} color="rgba(255,255,255,0.88)" />
+      </Pressable>
+    </View>
+  );
+});
+
+const Transport = memo(function Transport({ onInteract }: { onInteract: () => void }) {
+  const playing = usePlayer((s) => s.playing);
+  const shuffle = usePlayer((s) => s.shuffle);
+  const repeat = usePlayer((s) => s.repeat);
+  const act = (fn: () => void) => () => {
+    fn();
+    onInteract();
+  };
+  return (
+    <View style={styles.transport}>
+      <IconButton
+        icon="shuffle-variant"
+        size={22}
+        active={shuffle}
+        color={shuffle ? colors.accent : 'rgba(255,255,255,0.72)'}
+        label="Aleatorio"
+        onPress={act(Player.toggleShuffle)}
+      />
+      <IconButton
+        icon="skip-previous"
+        size={34}
+        color="#FFFFFF"
+        label="Anterior"
+        onPress={act(Player.prev)}
+        onLongPress={act(() => Player.seekBy(-15))}
+      />
+      <Pressable
+        onPress={act(Player.toggle)}
+        style={({ pressed }) => [styles.playCircle, pressed && { transform: [{ scale: 0.94 }] }]}
+        accessibilityRole="button"
+        accessibilityLabel={playing ? 'Pausar' : 'Reproducir'}
+      >
+        <View style={!playing ? { marginLeft: 3 } : undefined}>
+          <Icon name={playing ? 'pause' : 'play'} size={30} color="#0A0A0F" />
+        </View>
+      </Pressable>
+      <IconButton
+        icon="skip-next"
+        size={34}
+        color="#FFFFFF"
+        label="Siguiente"
+        onPress={act(Player.next)}
+        onLongPress={act(() => Player.seekBy(15))}
+      />
+      <IconButton
+        icon={repeat === 'one' ? 'repeat-once' : 'repeat'}
+        size={22}
+        active={repeat !== 'off'}
+        color={repeat !== 'off' ? colors.accent : 'rgba(255,255,255,0.72)'}
+        label={`Repetir: ${repeat === 'one' ? 'una' : repeat === 'all' ? 'todas' : 'no'}`}
+        onPress={act(Player.cycleRepeat)}
+      />
+    </View>
+  );
+});
 
 /** Pocket / lock mode: swallows every touch; a long press on the pill unlocks. */
 function LockOverlay({ onUnlock }: { onUnlock: () => void }) {
@@ -1021,7 +1534,6 @@ function LockOverlay({ onUnlock }: { onUnlock: () => void }) {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => sub.remove();
   }, []);
-  // The button fills from the centre while you hold it.
   const fill = useAnimatedStyle(() => ({ transform: [{ scale: hold.value }], opacity: 0.4 + hold.value * 0.6 }));
   return (
     <View style={StyleSheet.absoluteFill} onStartShouldSetResponder={() => true}>
@@ -1047,13 +1559,12 @@ function LockOverlay({ onUnlock }: { onUnlock: () => void }) {
   );
 }
 
-/** Quick switch between cassette styles, plus the editor. */
 function SkinSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const list = useSkinList();
   const mode = useSettings((s) => s.cassetteSkinMode);
   const current = useSettings((s) => s.cassetteSkin);
   const mine = mode === 'fixed' ? list.find((sk) => sk.id === current && !isBuiltinSkin(sk.id)) : undefined;
-  const pick = (patch: Partial<{ cassetteSkinMode: 'auto' | 'fixed'; cassetteSkin: CassetteSkinId }>) => {
+  const pickSkin = (patch: Partial<{ cassetteSkinMode: 'auto' | 'fixed'; cassetteSkin: CassetteSkinId }>) => {
     tap('select');
     useSettings.getState().set(patch);
   };
@@ -1062,7 +1573,7 @@ function SkinSheet({ visible, onClose }: { visible: boolean; onClose: () => void
       <SheetTitle sub="Se aplica al momento">Estilo del cassette</SheetTitle>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.skinStrip}>
         <Pressable
-          onPress={() => pick({ cassetteSkinMode: 'auto' })}
+          onPress={() => pickSkin({ cassetteSkinMode: 'auto' })}
           style={[styles.skinCard, mode === 'auto' && { borderColor: colors.accent }]}
           accessibilityRole="radio"
           accessibilityState={{ checked: mode === 'auto' }}
@@ -1079,7 +1590,7 @@ function SkinSheet({ visible, onClose }: { visible: boolean; onClose: () => void
           return (
             <Pressable
               key={sk.id}
-              onPress={() => pick({ cassetteSkinMode: 'fixed', cassetteSkin: sk.id })}
+              onPress={() => pickSkin({ cassetteSkinMode: 'fixed', cassetteSkin: sk.id })}
               onLongPress={() => {
                 if (!sk.id.startsWith('custom_')) return;
                 onClose();
@@ -1149,172 +1660,77 @@ function AmbientLayer({ uri, visible, still }: { uri?: string; visible: boolean;
   );
 }
 
-function Transport({ onInteract }: { onInteract: () => void }) {
-  const playing = usePlayer((s) => s.playing);
-  const shuffle = usePlayer((s) => s.shuffle);
-  const repeat = usePlayer((s) => s.repeat);
-  const act = (fn: () => void) => () => {
-    fn();
-    onInteract();
-  };
-  return (
-    <View style={styles.transport}>
-      <IconButton
-        icon={shuffle ? 'shuffle-variant' : 'shuffle-disabled'}
-        active={shuffle}
-        label="Aleatorio"
-        onPress={act(Player.toggleShuffle)}
-      />
-      <IconButton
-        icon="skip-previous"
-        size={36}
-        label="Anterior"
-        onPress={act(Player.prev)}
-        onLongPress={act(() => Player.seekBy(-15))}
-      />
-      <IconButton
-        icon={playing ? 'pause' : 'play'}
-        size={40}
-        filled
-        label={playing ? 'Pausar' : 'Reproducir'}
-        onPress={act(Player.toggle)}
-        style={[styles.playBtn, { shadowColor: colors.accent }]}
-      />
-      <IconButton
-        icon="skip-next"
-        size={36}
-        label="Siguiente"
-        onPress={act(Player.next)}
-        onLongPress={act(() => Player.seekBy(15))}
-      />
-      <IconButton
-        icon={repeat === 'one' ? 'repeat-once' : repeat === 'all' ? 'repeat' : 'repeat-off'}
-        active={repeat !== 'off'}
-        label={`Repetir: ${repeat === 'one' ? 'una' : repeat === 'all' ? 'todas' : 'no'}`}
-        onPress={act(Player.cycleRepeat)}
-      />
-    </View>
-  );
-}
-
-function Tools({
-  mode,
-  side,
-  onSheet,
-  onFlip,
-  onInteract,
-  onAod,
+function StudioSheet({
+  visible,
+  onClose,
+  onSpeed,
+  onFx,
+  onSleep,
   onVideo,
-  onLock,
-  onSkins,
-  hasVideo,
-  onWatch,
 }: {
-  mode: Mode;
-  side: 'A' | 'B';
-  onSheet: (s: 'speed' | 'sleep' | 'fx') => void;
-  onFlip: () => void;
-  onInteract: () => void;
-  /** Present when the always-on display is enabled. */
-  onAod?: () => void;
+  visible: boolean;
+  onClose: () => void;
+  onSpeed: () => void;
+  onFx: () => void;
+  onSleep: () => void;
   onVideo: () => void;
-  onLock: () => void;
-  onSkins: () => void;
-  /** The YouTube song has a music video: offer a shortcut to watch it. */
-  hasVideo: boolean;
-  onWatch: () => void;
 }) {
   const rate = usePlayer((s) => s.rate);
   const nightcore = usePlayer((s) => s.nightcore);
   const slowed = usePlayer((s) => s.slowed);
-  const fxOn = usePlayer((s) => s.fx.length > 0 || s.nightcore || s.slowed);
+  const fx = usePlayer((s) => s.fx);
   const eqOn = useEq((s) => s.enabled);
-  const sleepOn = usePlayer((s) => !!s.sleepAt || s.sleepEndOfTrack);
+  const sleepAt = usePlayer((s) => s.sleepAt);
+  const sleepEnd = usePlayer((s) => s.sleepEndOfTrack);
   const abA = usePlayer((s) => s.abA);
   const abB = usePlayer((s) => s.abB);
+
   return (
-    <View style={styles.tools}>
-      {mode === 'cassette' ? (
-        <TourTarget id="tool.flip">
-          <IconButton
-            icon="rotate-3d-variant"
-            size={20}
-            label={`Voltear al lado ${side === 'A' ? 'B' : 'A'}`}
-            onPress={onFlip}
-          />
-        </TourTarget>
-      ) : null}
-      {mode === 'cassette' ? (
-        <>
-          <TourTarget id="tool.skins">
-            <IconButton icon="palette-swatch-outline" size={20} label="Estilo del cassette" onPress={onSkins} />
-          </TourTarget>
-          <TourTarget id="tool.lock">
-            <IconButton icon="lock-outline" size={20} label="Bloquear pantalla" onPress={onLock} />
-          </TourTarget>
-        </>
-      ) : null}
-      {mode === 'cassette' && onAod ? (
-        <TourTarget id="tool.aod">
-          <IconButton icon="power-sleep" size={20} label="Pantalla siempre activa" onPress={onAod} />
-        </TourTarget>
-      ) : null}
-      {mode === 'video' ? (
-        <TourTarget id="tool.video">
-          <IconButton icon="movie-edit-outline" size={20} label="Elegir vídeo" onPress={onVideo} />
-        </TourTarget>
-      ) : hasVideo ? (
-        <TourTarget id="tool.watch">
-          <IconButton icon="youtube" size={20} active label="Ver el videoclip" onPress={onWatch} />
-        </TourTarget>
-      ) : null}
-      <TourTarget id="tool.ab">
-        <Pressable
-          onPress={() => {
-            Player.markAB();
-            onInteract();
-            tap('select');
-          }}
-          style={[styles.abBtn, abA != null && { borderColor: colors.hires }]}
-          accessibilityRole="button"
-          accessibilityLabel="Repetición A-B"
-        >
-          <Txt variant="mono" style={{ color: abA != null ? colors.hires : colors.textDim, fontSize: 11 }}>
-            {abA == null ? 'A-B' : abB == null ? 'A→' : 'A↔B'}
-          </Txt>
-        </Pressable>
-      </TourTarget>
-      <TourTarget id="tool.speed">
-        <IconButton
-          icon="speedometer"
-          size={20}
-          active={rate !== 1 && !nightcore && !slowed}
-          label={`Velocidad ${rate}×`}
-          onPress={() => onSheet('speed')}
-        />
-      </TourTarget>
-      <TourTarget id="tool.fx">
-        <IconButton icon="auto-fix" size={20} active={fxOn} label="Efectos de sonido" onPress={() => onSheet('fx')} />
-      </TourTarget>
-      <TourTarget id="tool.sleep">
-        <IconButton
-          icon="timer-outline"
-          size={20}
-          active={sleepOn}
-          label="Temporizador de apagado"
-          onPress={() => onSheet('sleep')}
-        />
-      </TourTarget>
-      <TourTarget id="tool.eq">
-        <IconButton
-          icon="tune-vertical"
-          size={20}
-          active={eqOn}
-          label="Ecualizador"
-          onPress={() => router.push('/equalizer')}
-        />
-      </TourTarget>
-    </View>
+    <Sheet visible={visible} onClose={onClose}>
+      <SheetTitle sub="Herramientas de reproducción y sonido">Estudio de sonido</SheetTitle>
+      <SheetItem
+        icon="auto-fix"
+        label="Efectos, Nightcore y Slowed"
+        detail={nightcore ? 'Nightcore' : slowed ? 'Slowed' : fx.length ? `${fx.length} activos` : 'Original'}
+        selected={nightcore || slowed || fx.length > 0}
+        onPress={onFx}
+      />
+      <SheetItem
+        icon="speedometer"
+        label="Velocidad de reproducción"
+        detail={`${rate}×`}
+        selected={rate !== 1 && !nightcore && !slowed}
+        onPress={onSpeed}
+      />
+      <SheetItem
+        icon="tune-vertical"
+        label="Ecualizador de 10 bandas"
+        detail={eqOn ? 'Activo' : 'Plano'}
+        selected={eqOn}
+        onPress={() => {
+          onClose();
+          router.push('/equalizer');
+        }}
+      />
+      <SheetItem
+        icon="repeat"
+        label="Repetición de tramo A-B"
+        detail={abA == null ? 'Desactivado' : abB == null ? 'Marca B pendiente' : 'Activo (A↔B)'}
+        selected={abA != null}
+        onPress={() => {
+          tap('select');
+          Player.markAB();
+        }}
+      />
+      <SheetItem
+        icon="timer-outline"
+        label="Temporizador de apagado"
+        detail={sleepEnd ? 'Fin de pista' : sleepAt ? 'Activo' : 'Desactivado'}
+        selected={!!sleepAt || sleepEnd}
+        onPress={onSleep}
+      />
+      <SheetItem icon="movie-plus-outline" label="Personalizar vídeo o GIF de Canvas" onPress={onVideo} />
+    </Sheet>
   );
 }
 
@@ -1467,7 +1883,7 @@ function FxChip({
   on,
   onPress,
 }: {
-  icon: React.ComponentProps<typeof Icon>['name'];
+  icon: IconName;
   label: string;
   detail: string;
   on: boolean;
@@ -1494,11 +1910,6 @@ function FxChip({
   );
 }
 
-/** Whether your files have anything by this artist (otherwise only YouTube is offered). */
-function inLibrary(artist: string) {
-  return Object.values(useLibrary.getState().tracks).some((t) => (t.albumArtist ?? t.artist) === artist);
-}
-
 function VideoSheet({ visible, onClose, track }: { visible: boolean; onClose: () => void; track: Track }) {
   const own = useMedia((s) => s.trackVideos[track.id]);
   const global = useMedia((s) => s.globalVideo);
@@ -1511,6 +1922,8 @@ function VideoSheet({ visible, onClose, track }: { visible: boolean; onClose: ()
       <SheetTitle sub="Un vídeo o un GIF. Si el vídeo dura lo mismo que la canción, se sincroniza con ella">
         Fondo del visualizador
       </SheetTitle>
+      <CanvasLookPicker />
+      {!own && !global ? <CanvasMomentPicker track={track} /> : null}
       <SheetItem
         icon="movie-plus-outline"
         label={own ? 'Cambiar el fondo de esta canción' : 'Vídeo o GIF para esta canción'}
@@ -1593,13 +2006,236 @@ function SleepSheet({ visible, onClose }: { visible: boolean; onClose: () => voi
   );
 }
 
+const COVER_IN = FadeIn.duration(480).easing(Easing.out(Easing.cubic));
+
+const MixingChip = memo(function MixingChip() {
+  const phase = useStems((s) => s.lastPhase);
+  const mixing = phase === SplicePhase.play || phase === SplicePhase.waitB;
+  if (!mixing) return null;
+  return (
+    <Animated.View
+      entering={FadeInDown.duration(260)}
+      exiting={FadeOut.duration(400)}
+      style={styles.mixNote}
+      pointerEvents="none"
+    >
+      <Icon name="shuffle-variant" size={14} color={colors.accent} />
+      <Txt variant="caption" style={{ color: colors.text }}>
+        Mezclando con la siguiente
+      </Txt>
+    </Animated.View>
+  );
+});
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.base },
-  topBar: { flexDirection: 'row', alignItems: 'center', paddingBottom: 6 },
-  topSide: { width: 96, flexDirection: 'row', alignItems: 'center' },
-  topCenter: { flex: 1, alignItems: 'center', minWidth: 0 },
-  sheetLabel: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 2, fontSize: 11 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' },
+  page: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 3 },
+  trayRule: {
+    width: StyleSheet.hairlineWidth,
+    height: 20,
+    marginHorizontal: 4,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+  },
+  toolsRule: {
+    width: StyleSheet.hairlineWidth,
+    height: 24,
+    marginHorizontal: 6,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  dim: { backgroundColor: colors.base },
+  cinemaTitle: { fontFamily: fonts.condensedBold, fontSize: 32, lineHeight: 36, letterSpacing: -0.3 },
+  compactTitle: { position: 'absolute', left: 96, right: 96, alignItems: 'center', paddingTop: 6 },
+  compactTitleText: { fontFamily: fonts.semibold, fontSize: 15, color: colors.text },
+  compactArtist: { fontFamily: fonts.regular, fontSize: 12.5, color: colors.textDim },
+  vignette: { position: 'absolute', top: 0, bottom: 0, width: 56 },
+  fullWidth: { width: '100%' },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingBottom: 4,
+  },
+  topSide: {
+    width: 84,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  topCenter: {
+    flex: 1,
+    alignItems: 'center',
+    minWidth: 0,
+    gap: 2,
+  },
+  albumTrigger: {
+    maxWidth: '100%',
+    alignItems: 'center',
+  },
+  topContextLabel: {
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 12.5,
+    fontFamily: fonts.semibold,
+  },
+  cassetteFloatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingBottom: 4,
+    paddingHorizontal: 16,
+  },
+  cassetteMiniPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    backgroundColor: 'rgba(18,18,26,0.72)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  cassetteMiniText: {
+    fontSize: 11.5,
+    color: 'rgba(255,255,255,0.88)',
+  },
+  floatTop: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    paddingBottom: 16,
+    zIndex: 4,
+  },
+  floatBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 4,
+  },
+  coverBody: {
+    flex: 1,
+    minHeight: 0,
+  },
+  coverStageBox: {
+    flex: 1,
+    minHeight: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  deck: {
+    width: '100%',
+    alignSelf: 'center',
+    gap: 9,
+  },
+  titleRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  miniThumbWrap: {
+    borderRadius: 8,
+    overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.22)',
+    flexShrink: 0,
+  },
+  titleMeta: {
+    flex: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    gap: 2,
+  },
+  artistQualityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  artistName: {
+    color: 'rgba(255,255,255,0.76)',
+    fontSize: 14.5,
+  },
+  titleActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  playerDlBtn: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  transport: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  playCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 8,
+  },
+  modesAndToolsRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    // A breath below the transport, so the tools read as their own row.
+    marginTop: 10,
+  },
+  modesScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+  },
+  modesContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    padding: 3,
+  },
+  modeChip: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeChipActive: {},
+  toolsCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  toolCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  studioDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
   roomPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1636,17 +2272,11 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   coverShadow: {
     shadowColor: '#000',
-    shadowOpacity: 0.6,
+    shadowOpacity: 0.58,
     shadowRadius: 24,
-    shadowOffset: { width: 0, height: 16 },
+    shadowOffset: { width: 0, height: 14 },
     elevation: 18,
-    borderRadius: radius.lg,
   },
-  panel: { paddingHorizontal: 20, paddingTop: 8, gap: 12 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  playerDlBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  playBtn: { shadowOpacity: 0.45, shadowRadius: 14, elevation: 8 },
   modeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
   modeCard: {
     width: '48%',
@@ -1671,42 +2301,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.surface2,
   },
-  toolsRow: { flexDirection: 'row', justifyContent: 'center' },
-  qualityRow: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start' },
-  modesScroll: { flexGrow: 0, alignSelf: 'stretch' },
-  modes: { flexGrow: 1, flexDirection: 'row', justifyContent: 'center', gap: 6, paddingVertical: 2 },
-  modeChip: {
-    width: 44,
-    height: 36,
-    borderRadius: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: colors.surface,
-  },
-  tools: { flexDirection: 'row', alignItems: 'center' },
-  abBtn: {
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    marginHorizontal: 6,
-  },
-  floatTop: { position: 'absolute', left: 0, right: 0, top: 0, paddingBottom: 24 },
-  floatBottom: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   scrub: {
     position: 'absolute',
     alignSelf: 'center',
-    top: '42%',
+    top: '40%',
+    zIndex: 6,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 20,
-    backgroundColor: 'rgba(11,11,12,0.75)',
+    backgroundColor: 'rgba(11,11,12,0.82)',
   },
   lockWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   lockFill: { position: 'absolute', left: 0, top: 0, bottom: 0, right: 0, borderRadius: 32 },
@@ -1717,9 +2323,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    backgroundColor: 'rgba(20,20,22,0.85)',
+    backgroundColor: 'rgba(20,20,28,0.92)',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.18)',
+    borderColor: 'rgba(255,255,255,0.2)',
   },
   skinStrip: { gap: 10, paddingHorizontal: 16, paddingBottom: 8 },
   skinCard: {
@@ -1734,11 +2340,26 @@ const styles = StyleSheet.create({
   skinThumb: { width: 72, height: 46, borderRadius: 7, padding: 5, justifyContent: 'center' },
   skinPaper: { flex: 1, borderRadius: 3, justifyContent: 'center', paddingHorizontal: 3 },
   skinStripe: { height: 9, borderRadius: 2 },
+  mixNote: {
+    position: 'absolute',
+    alignSelf: 'center',
+    top: 96,
+    zIndex: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.floating,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    ...glassEdge,
+  },
   simNote: {
     position: 'absolute',
     right: 16,
-    top: 90,
-    backgroundColor: colors.surface2,
+    top: 96,
+    zIndex: 6,
+    backgroundColor: colors.floating,
     borderRadius: 6,
     paddingHorizontal: 8,
     paddingVertical: 3,

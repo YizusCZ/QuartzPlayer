@@ -61,6 +61,7 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "release": "node scripts/release.mjs",
+    "apk": "bash scripts/build-test.sh",
     "preview": "tsx --tsconfig tools/tsconfig.preview.json tools/preview.tsx",
     "lint": "expo lint",
     "brand": "python3 tools/brand_assets.py",
@@ -80,7 +81,8 @@
     "autolinking": {
       "android": {
         "buildFromSource": [
-          "expo-audio"
+          "expo-audio",
+          "expo-video"
         ]
       }
     }

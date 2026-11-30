@@ -3,12 +3,28 @@ import { persist } from 'zustand/middleware';
 import { persistStorage } from './storage';
 import type { CassetteSkinId } from '@/components/cassette/skins';
 
-export type VisualizerId = 'cassette' | 'lyrics' | 'video' | 'spectrum' | 'led' | 'mirror' | 'radial' | 'vu' | 'scope';
+export type VisualizerId =
+  | 'canvas'
+  | 'cassette'
+  | 'lyrics'
+  | 'video'
+  | 'spectrum'
+  | 'led'
+  | 'mirror'
+  | 'radial'
+  | 'vu'
+  | 'scope';
 
 /** Audio quality for YouTube downloads. */
 export type YtDownloadQuality = 'best' | 'high' | 'normal';
 
 export const VISUALIZERS: { id: VisualizerId; name: string; detail: string; needsAnalyzer: boolean }[] = [
+  {
+    id: 'canvas',
+    name: 'Canvas',
+    detail: 'Vídeos cortos en bucle, GIFs y letra flotante al estilo cinematográfico',
+    needsAnalyzer: false,
+  },
   { id: 'cassette', name: 'Cassette', detail: 'Carretes animados según el progreso', needsAnalyzer: false },
   { id: 'lyrics', name: 'Letras', detail: 'Karaoke sincronizado palabra por palabra', needsAnalyzer: false },
   {
@@ -27,6 +43,7 @@ export const VISUALIZERS: { id: VisualizerId; name: string; detail: string; need
 
 /** Everything the player can show on its stage. */
 export type PlayerMode = 'cover' | VisualizerId;
+export type CanvasLook = 'none' | 'cine' | 'noir' | 'vintage' | 'dream' | 'scope';
 
 export type PaletteId = 'cover' | 'amber' | 'gold' | 'neon' | 'ice' | 'spectrum' | 'mono';
 
@@ -63,6 +80,8 @@ type Settings = {
   homeTab: 'local' | 'youtube';
   /** Look up Apple Music motion artwork (animated covers and full-screen loops). */
   motionArt: boolean;
+  /** Cinematic grade laid over the Canvas footage. */
+  canvasLook: CanvasLook;
   /** Show what's playing as Discord Rich Presence (Android, Discord app installed). */
   discordPresence: boolean;
   /** While you are in a room, Discord shows a "join" button so friends can come in. */
@@ -90,6 +109,8 @@ type Settings = {
   lastVisualizer: VisualizerId;
   /** YouTube download quality: 'best' (Opus ~256k), 'high' (Opus ~160k), 'normal' (AAC 128k). */
   ytDownloadQuality: YtDownloadQuality;
+  /** Transiciones inteligentes entre canciones locales (separación en stems, Android). */
+  smartTransitions: boolean;
   set: (patch: Partial<Omit<Settings, 'set'>>) => void;
 };
 
@@ -110,6 +131,7 @@ export const useSettings = create<Settings>()(
       discordPresence: false,
       discordRoomInvite: true,
       motionArt: true,
+      canvasLook: 'none',
       homeTab: 'local',
       barCount: 48,
       palette: 'amber',
@@ -117,23 +139,33 @@ export const useSettings = create<Settings>()(
       sensitivity: 1,
       accent: '#F08A24',
       ambientShare: true,
-      quickModes: ['cover', 'cassette', 'lyrics', 'spectrum'],
-      lastVisualizer: 'cassette',
+      quickModes: ['canvas', 'cover', 'cassette', 'lyrics'],
+      lastVisualizer: 'canvas',
       coverShape: 'rounded',
       lyricsSize: 'normal',
       homePlaylists: true,
       homeRecent: true,
       ytDownloadQuality: 'best',
+      smartTransitions: false,
       set: (patch) => set(patch),
     }),
     {
       name: 'quartz.settings',
       storage: persistStorage(),
-      version: 1,
-      // v1: new defaults, once, for phones that already had the app.
+      version: 2,
       migrate: (saved, version) => {
-        const s = saved as Settings;
-        return version < 1 ? { ...s, autoVisualizer: false, ambientShare: true } : s;
+        let s = saved as Settings;
+        if (version < 1) s = { ...s, autoVisualizer: false, ambientShare: true };
+        if (version < 2) {
+          const prevModes: PlayerMode[] = Array.isArray(s.quickModes)
+            ? s.quickModes
+            : ['cover', 'cassette', 'lyrics'];
+          s = {
+            ...s,
+            quickModes: prevModes.includes('canvas') ? prevModes : ['canvas', ...prevModes.slice(0, 4)],
+          };
+        }
+        return s;
       },
     },
   ),

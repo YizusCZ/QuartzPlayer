@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { create } from 'zustand';
 import { tap } from '@/lib/haptics';
-import { colors, radius } from '@/theme';
+import { colors, glassEdge, radius } from '@/theme';
 import { IconButton } from '../ui/IconButton';
 import { Txt } from '../ui/Txt';
 import { TOURS, type TourId, type TourStep } from './tours';
@@ -235,19 +235,30 @@ export function TourOverlay() {
 }
 
 const styles = StyleSheet.create({
-  dim: { position: 'absolute', backgroundColor: 'rgba(0,0,0,0.72)' },
+  dim: { position: 'absolute', backgroundColor: 'rgba(0,0,0,0.8)' },
   ring: { position: 'absolute', borderWidth: 2, borderRadius: 14 },
   card: {
     position: 'absolute',
     left: 16,
     right: 16,
     gap: 8,
-    padding: 18,
+    padding: 20,
     borderRadius: radius.lg,
-    backgroundColor: colors.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.surface3,
+    backgroundColor: colors.floating,
+    ...glassEdge,
+    shadowColor: '#000',
+    shadowOpacity: 0.55,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 18,
   },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
-  btn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 999, backgroundColor: colors.surface3 },
+  btn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: colors.floatingControl,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
 });

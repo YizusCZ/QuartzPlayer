@@ -1,15 +1,17 @@
 import type { IconName } from '@/components/ui/Icon';
 import { VISUALIZERS, type PlayerMode } from '@/store/settings';
 
+/** One outline family, so the dock reads as a set. */
 const ICONS: Record<PlayerMode, IconName> = {
-  cover: 'image-outline',
+  canvas: 'filmstrip',
+  cover: 'album',
   cassette: 'cassette',
-  lyrics: 'text-box-outline',
-  video: 'movie-open-play-outline',
-  spectrum: 'chart-bar',
-  led: 'led-strip-variant',
-  mirror: 'equalizer',
-  radial: 'circle-slice-8',
+  lyrics: 'format-quote-open',
+  video: 'television-play',
+  spectrum: 'poll',
+  led: 'dots-grid',
+  mirror: 'reflect-vertical',
+  radial: 'radar',
   vu: 'gauge',
   scope: 'sine-wave',
 };

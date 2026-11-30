@@ -28,12 +28,15 @@ type UI = {
   importOpen: boolean;
   /** Track whose "Cambiar portada" sheet is open. */
   coverFor: string | null;
+  /** Track whose "Dedicar canción" sheet is open. */
+  dedicateFor: string | null;
   toast: string | null;
   /** Open confirmation dialog. */
   confirm: ConfirmRequest | null;
   askConfirm: (req: ConfirmRequest) => void;
   closeConfirm: () => void;
   openCover: (id: string | null) => void;
+  openDedicate: (id: string | null) => void;
   openNewPlaylist: (ids?: string[]) => void;
   openImport: (open?: boolean) => void;
   openActions: (id: string, ctx?: { playlistId: string; index: number }) => void;
@@ -51,11 +54,13 @@ export const useUI = create<UI>()((set) => ({
   newPlaylist: null,
   importOpen: false,
   coverFor: null,
+  dedicateFor: null,
   toast: null,
   confirm: null,
   askConfirm: (confirm) => set({ confirm }),
   closeConfirm: () => set({ confirm: null }),
   openCover: (coverFor) => set({ coverFor }),
+  openDedicate: (dedicateFor) => set({ actionsFor: null, dedicateFor }),
   openNewPlaylist: (ids = []) => set({ actionsFor: null, addToPlaylist: null, newPlaylist: ids }),
   openImport: (importOpen = true) => set({ actionsFor: null, importOpen }),
   openActions: (id, ctx) => set({ actionsFor: id, actionsCtx: ctx ?? null }),

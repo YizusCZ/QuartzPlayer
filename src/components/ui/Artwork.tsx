@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { StyleSheet, View, type ImageStyle, type StyleProp } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -15,6 +16,7 @@ const PALETTES: [string, string][] = [
 
 type Props = {
   uri?: string;
+  fallbackUri?: string;
   seed?: string;
   size: number;
   radius?: number;
@@ -23,17 +25,33 @@ type Props = {
   transition?: number;
 };
 
-/** Cover art with a deterministic, quiet fallback when a file has none. */
-export function Artwork({ uri, seed = '', size, radius = 8, style, transition = 150 }: Props) {
-  const box = { width: size, height: size, borderRadius: radius };
-  if (uri) {
+/** Cover art with automatic fallback if a cached file URI was purged or fails to decode. */
+export function Artwork({ uri, fallbackUri, seed = '', size, radius = 8, style, transition = 150 }: Props) {
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const [failedFallback, setFailedFallback] = useState<string | null>(null);
+
+  const activeUri =
+    uri && failedUri !== uri
+      ? uri
+      : fallbackUri && failedFallback !== fallbackUri
+        ? fallbackUri
+        : undefined;
+
+  const side = Math.max(1, Math.round(size));
+  const box = { width: side, height: side, aspectRatio: 1, borderRadius: radius };
+  if (activeUri) {
     return (
       <Image
-        source={{ uri }}
+        source={{ uri: activeUri }}
         style={[box, styles.base, style]}
         contentFit="cover"
+        contentPosition="center"
         transition={transition}
-        recyclingKey={uri}
+        recyclingKey={activeUri}
+        onError={() => {
+          if (activeUri === uri) setFailedUri(uri);
+          else if (activeUri === fallbackUri) setFailedFallback(fallbackUri);
+        }}
       />
     );
   }

@@ -249,7 +249,7 @@ new file mode 100644
 index 0000000..222e3c4
 --- /dev/null
 +++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/QuartzFx.kt
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,509 @@
 +package expo.modules.audio
 +
 +import android.content.Context
@@ -312,7 +312,7 @@ index 0000000..222e3c4
 +      DefaultAudioSink.Builder(context)
 +        .setEnableFloatOutput(enableFloatOutput)
 +        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-+        .setAudioProcessors(arrayOf<AudioProcessor>(QuartzFxProcessor()))
++        .setAudioProcessors(arrayOf<AudioProcessor>(QuartzSpliceProcessor(), QuartzFxProcessor()))
 +        .build()
 +  }
 +}
@@ -473,6 +473,95 @@ index 0000000..222e3c4
 +}
 +
 +@UnstableApi
++/**
++ * Quartz patch: transiciones stem-aware (modules/quartz-stems). El empalme
++ * vive en libquartz_stems (Rust); este objeto sólo lo expone al procesador.
++ */
++object QuartzSplice {
++  val available: Boolean = try {
++    System.loadLibrary("quartz_stems")
++    true
++  } catch (_: Throwable) {
++    false
++  }
++
++  @JvmStatic external fun nativeActive(): Boolean
++  @JvmStatic external fun nativeProcess(input: FloatArray, frames: Int, out: FloatArray): Int
++  @JvmStatic external fun nativeEndOfStream(): FloatArray?
++  @JvmStatic external fun nativeFlush()
++}
++
++/**
++ * Primer procesador de la cadena: mientras no hay transición armada copia la
++ * entrada; con una armada, sustituye la cola de A por la transición
++ * renderizada y retoma B en el frame exacto (ver native/quartz-stems/src/splice.rs).
++ */
++private class QuartzSpliceProcessor : BaseAudioProcessor() {
++  private var float = false
++  private var inBuf = FloatArray(0)
++  private var outBuf = FloatArray(0)
++
++  override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
++    if (!QuartzSplice.available) return AudioProcessor.AudioFormat.NOT_SET
++    val enc = inputAudioFormat.encoding
++    if (enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
++    if (inputAudioFormat.channelCount != 2) return AudioProcessor.AudioFormat.NOT_SET
++    float = enc == C.ENCODING_PCM_FLOAT
++    return inputAudioFormat
++  }
++
++  override fun queueInput(inputBuffer: ByteBuffer) {
++    val bytes = inputBuffer.remaining()
++    if (bytes == 0) return
++    if (!QuartzSplice.nativeActive()) {
++      val out = replaceOutputBuffer(bytes)
++      out.put(inputBuffer)
++      out.flip()
++      return
++    }
++    val bps = if (float) 4 else 2
++    val samples = bytes / bps
++    val frames = samples / 2
++    if (inBuf.size < samples) {
++      inBuf = FloatArray(samples)
++      // El empalme puede emitir hasta 8192 frames más que los de entrada.
++      outBuf = FloatArray(samples + 2 * 8192)
++    }
++    val src = inputBuffer.order(ByteOrder.nativeOrder())
++    if (float) {
++      for (i in 0 until samples) inBuf[i] = src.getFloat()
++    } else {
++      for (i in 0 until samples) inBuf[i] = src.getShort() / 32768f
++    }
++    val n = QuartzSplice.nativeProcess(inBuf, frames, outBuf).coerceAtLeast(0)
++    write(outBuf, 2 * n)
++  }
++
++  override fun onQueueEndOfStream() {
++    // Fin de A: lo que quede de la transición sale antes del cambio de pista.
++    val rest = QuartzSplice.nativeEndOfStream() ?: return
++    if (rest.isNotEmpty()) write(rest, rest.size)
++  }
++
++  override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
++    QuartzSplice.nativeFlush()
++  }
++
++  private fun write(data: FloatArray, samples: Int) {
++    val bps = if (float) 4 else 2
++    val out = replaceOutputBuffer(samples * bps)
++    if (float) {
++      for (i in 0 until samples) out.putFloat(data[i])
++    } else {
++      for (i in 0 until samples) {
++        val v = (data[i] * 32768f).coerceIn(-32768f, 32767f)
++        out.putShort(v.toInt().toShort())
++      }
++    }
++    out.flip()
++  }
++}
++
 +private class QuartzFxProcessor : BaseAudioProcessor() {
 +  private var sr = 44100
 +  private var channels = 2

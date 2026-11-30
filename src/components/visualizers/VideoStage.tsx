@@ -11,6 +11,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import { useIsFocused } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { createVideoPlayer, VideoView, type VideoContentFit, type VideoPlayer } from 'expo-video';
@@ -21,9 +22,11 @@ import { Artwork } from '@/components/ui/Artwork';
 import { Icon } from '@/components/ui/Icon';
 import { Txt } from '@/components/ui/Txt';
 import type { Track } from '@/library/types';
+import { useAppActive } from '@/lib/useAppActive';
 import { isImageBackground } from '@/lib/userMedia';
 import { useMotionArt } from '@/media/motion';
 import { useMedia } from '@/store/media';
+import { CANVAS_WINDOW_SEC, pickCanvas, streamFor, type CanvasPick } from '@/media/canvasPicker';
 import { YouTubeModule } from '../../../modules/youtube';
 import { usePlayer } from '@/store/player';
 import { colors, radius as radii } from '@/theme';
@@ -71,8 +74,8 @@ function startAt(songDuration: number | undefined) {
  * (or flipping between Carátula and Vídeo) re-attaches the same, already
  * buffered player instead of loading the video again. Only a few are kept.
  */
-// Each kept player holds a hardware decoder: two is plenty and spares memory.
-const POOL_SIZE = 2;
+// Each kept player holds a hardware decoder: three lets a hero view and the player coexist smoothly.
+const POOL_SIZE = 3;
 const pool = new Map<string, { player: VideoPlayer; views: number }>();
 
 function acquire(uri: string, at: number | null): VideoPlayer {
@@ -227,11 +230,29 @@ export function useTrackVideo(track: Track | undefined): { own: string | null } 
 
 type StageProps = { track: Track; width: number; height: number; onAdd: () => void };
 
-/** Music-video URLs per YouTube id (they expire after a few hours). */
-const ytVideos = new Map<string, { url: string; at: number }>();
+export { CANVAS_WINDOW_SEC };
+
+export type OfficialCanvasClip = {
+  url: string;
+  peakStart?: number;
+  /** Video length and "most replayed" curve, for choosing the moment by hand. */
+  duration?: number;
+  heat?: number[];
+};
+
+type CachedYtClip = {
+  url: string | null;
+  peakStart?: number;
+  duration?: number;
+  heat?: number[];
+  at: number;
+};
+
+/** Music-video URLs and "Most Replayed" peak timestamps per key (expire after a few hours). */
+const ytVideos = new Map<string, CachedYtClip>();
 const YT_VIDEO_TTL = 4 * 3600_000;
 
-/** Resolves a song's own music video ahead of time, so switching to Vídeo starts at once. */
+/** Resolves a song's own music video + most-replayed peak ahead of time, so Vídeo / Canvas starts at once. */
 export function prefetchYouTubeVideo(track: Track | undefined) {
   if (!track || track.source !== 'youtube' || !track.video) return;
   const id = track.uri.slice(3);
@@ -242,55 +263,84 @@ export function prefetchYouTubeVideo(track: Track | undefined) {
     .catch(() => {});
 }
 
-/** The YouTube music video of a streamed song, when it has one. */
-function useYouTubeVideo(track: Track): string | null {
-  const id = track.source === 'youtube' ? track.uri.slice(3) : null;
-  const [loaded, setLoaded] = useState<{ id: string; url: string | null } | null>(null);
+/** The YouTube music video of a streamed or local song, when it has one. */
+export function useYouTubeVideo(track: Track, allowLocalLookup = false): string | null {
+  const { clip } = useOfficialCanvasClip(track, track.source === 'youtube' || allowLocalLookup);
+  return clip?.url ?? null;
+}
+
+/**
+ * Resolves the footage for a song (see media/canvasPicker: anime opening/ending,
+ * official video or visualizer) and the start of its best 20 s moment.
+ */
+export function useOfficialCanvasClip(
+  track: Track,
+  enabled = true,
+  /**
+   * Canvas: always look up the artist's official video, even when the song
+   * itself came from a YouTube video (that upload may be a fan's lyric video).
+   */
+  officialOnly = false,
+): { clip: OfficialCanvasClip | null; loading: boolean } {
+  const ytId = track.source === 'youtube' && !officialOnly ? track.uri.slice(3) : null;
+  const lookupKey = enabled
+    ? ytId && track.video
+      ? ytId
+      : `${officialOnly ? 'canvas' : 'official'}:${track.artist.toLowerCase()}\u0000${track.title.toLowerCase()}`
+    : null;
+  const [loaded, setLoaded] = useState<{ key: string; clip: OfficialCanvasClip | null } | null>(null);
+
   useEffect(() => {
-    if (!id) return;
-    const hit = ytVideos.get(id);
+    if (!lookupKey) return;
+    const hit = ytVideos.get(lookupKey);
     if (hit && Date.now() - hit.at < YT_VIDEO_TTL) return;
     let alive = true;
-    // Art-track songs have no picture of their own: look for the official video.
-    const source = track.video ? Promise.resolve(id) : findMusicVideo(track);
+    // The synced "Vídeo" mode needs the song's own cut: anime footage only for the Canvas.
+    const source =
+      ytId && track.video
+        ? Promise.resolve<CanvasPick>({ videoId: ytId, kind: 'official' })
+        : pickCanvas(track, { anime: officialOnly });
     source
-      .then((vid) => (vid ? YouTubeModule.resolveVideo(vid) : Promise.reject(new Error('sin videoclip'))))
-      .then((v) => {
-        ytVideos.set(id, { url: v.url, at: Date.now() });
-        if (alive) setLoaded({ id, url: v.url });
+      .then(async (pick) => {
+        if (!pick) return null;
+        // Shared with the picker, which already started resolving it.
+        const url = await streamFor(pick.videoId);
+        return url
+          ? ({ url, peakStart: pick.start, duration: pick.duration, heat: pick.heat } satisfies OfficialCanvasClip)
+          : null;
       })
-      .catch(() => alive && setLoaded({ id, url: null }));
+      .then((clip) => {
+        ytVideos.set(lookupKey, {
+          url: clip?.url ?? null,
+          peakStart: clip?.peakStart,
+          duration: clip?.duration,
+          heat: clip?.heat,
+          at: Date.now(),
+        });
+        if (alive) setLoaded({ key: lookupKey, clip });
+      })
+      .catch(() => {
+        ytVideos.set(lookupKey, { url: null, at: Date.now() });
+        if (alive) setLoaded({ key: lookupKey, clip: null });
+      });
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one lookup per song
-  }, [id]);
-  if (!id) return null;
-  const cached = ytVideos.get(id);
-  if (cached) return cached.url;
-  return loaded?.id === id ? loaded.url : null;
-}
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one lookup per normalized song key
+  }, [lookupKey]);
 
-const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s*[([].*?[)\]]\s*/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-
-/** The music video matching a song (same title, and its artist in the video's title or channel). */
-async function findMusicVideo(track: Track): Promise<string | null> {
-  const results = await YouTubeModule.search(`${track.artist} ${track.title}`, 'music_videos').catch(() => []);
-  const title = norm(track.title);
-  const artist = norm(track.artist);
-  const hit = results.find((r) => {
-    if (r.type !== 'song') return false;
-    const t = norm(r.title);
-    return t.includes(title) && (t.includes(artist) || norm(r.artist ?? '').includes(artist) || title.length > 6);
-  });
-  return hit && hit.type === 'song' ? hit.videoId : null;
+  if (!lookupKey) return { clip: null, loading: false };
+  const cached = ytVideos.get(lookupKey);
+  if (cached) {
+    return {
+      clip: cached.url
+        ? { url: cached.url, peakStart: cached.peakStart, duration: cached.duration, heat: cached.heat }
+        : null,
+      loading: false,
+    };
+  }
+  if (loaded?.key === lookupKey) return { clip: loaded.clip, loading: false };
+  return { clip: null, loading: true };
 }
 
 export function VideoStage({ track, width, height, onAdd }: StageProps) {
@@ -375,6 +425,185 @@ export function MotionCover({
       <Artwork uri={track.artwork} seed={track.album} size={size} radius={radius} transition={0} />
       {active && motion?.square ? <LoopVideo key={motion.square} uri={motion.square} fit="cover" /> : null}
     </View>
+  );
+}
+
+/**
+ * Muted looping video surface for Artist cinematic headers and Album motion covers.
+ * Uses a TextureView so it scrolls, clips to rounded corners, and composites cleanly
+ * underneath gradients, pausing automatically when the screen loses focus or backgrounds.
+ */
+export function MotionLoop({
+  uri,
+  fit = 'cover',
+  onReady,
+}: {
+  uri: string;
+  fit?: VideoContentFit;
+  onReady?: (ready: boolean) => void;
+}) {
+  const focused = useIsFocused();
+  const appActive = useAppActive();
+  const running = focused && appActive;
+  const [player] = useState(() => acquire(uri, null));
+  useEffect(() => () => release(uri), [uri]);
+
+  const [shown, setShown] = useState(false);
+  const opacity = useSharedValue(0);
+  const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const onFirstFrame = () => {
+    opacity.set(withTiming(1, { duration: 320 }));
+    setShown(true);
+  };
+  useEffect(() => onReady?.(shown), [shown, onReady]);
+
+  useEffect(() => {
+    if (running) player.play();
+    else player.pause();
+  }, [running, player]);
+
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, fade]}>
+      <VideoView
+        player={player}
+        style={StyleSheet.absoluteFill}
+        contentFit={fit}
+        nativeControls={false}
+        allowsPictureInPicture={false}
+        surfaceType="textureView"
+        useExoShutter={false}
+        onFirstFrameRender={onFirstFrame}
+      />
+    </Animated.View>
+  );
+}
+
+function computeCanvasBounds(duration: number, peakStart?: number): { start: number; end: number } | null {
+  if (!(duration > CANVAS_WINDOW_SEC + 6)) return null;
+  const maxStart = Math.max(4, duration - CANVAS_WINDOW_SEC - 4);
+  const rawStart =
+    peakStart != null && Number.isFinite(peakStart) && peakStart >= 4 ? peakStart : Math.max(18, duration * 0.3);
+  const start = Math.min(rawStart, maxStart);
+  return { start, end: Math.min(duration - 0.5, start + CANVAS_WINDOW_SEC) };
+}
+
+/** How often (s) the native player reports its position while a highlight window loops. */
+const CANVAS_TICK_SEC = 0.2;
+/** Restart this early so the jump back lands before the window's last frame is due. */
+const CANVAS_LEAD_SEC = 0.12;
+/**
+ * Window seeks may land on the next keyframe up to this far after the start:
+ * decoding resumes straight from it instead of decoding (and dropping) every
+ * frame between the previous keyframe and the exact second.
+ */
+const CANVAS_SEEK_AFTER_SEC = 3;
+
+/** Loose (keyframe) seeks for the Canvas window, exact ones otherwise. */
+function setCanvasSeeks(player: VideoPlayer, loose: boolean) {
+  player.seekTolerance = { toleranceBefore: 0, toleranceAfter: loose ? CANVAS_SEEK_AFTER_SEC : 0 };
+}
+
+/** Native position events every `sec` seconds (0 turns them off). */
+function setTimeTicks(player: VideoPlayer, sec: number) {
+  player.timeUpdateEventInterval = sec;
+}
+
+/** `at` is the player's position; reading `currentTime` instead blocks JS on the UI thread. */
+function syncCanvasWindow(player: VideoPlayer, at: number, peakStart?: number): boolean {
+  const bounds = computeCanvasBounds(player.duration, peakStart);
+  if (!bounds) return false;
+  if (at < bounds.start - 1 || at >= bounds.end - CANVAS_LEAD_SEC) {
+    player.currentTime = bounds.start;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Loops an extended ~15s cinematic highlight window from the song's official video
+ * or official visualizer — anchored to YouTube's "Most Replayed" peak when available —
+ * or loops an album's motion visualizer seamlessly.
+ */
+export function CanvasHighlightLoop({
+  uri,
+  windowLoop,
+  peakStart,
+  onReady,
+}: {
+  uri: string;
+  /** True when `uri` is a full official video/visualizer rather than a short album motion loop. */
+  windowLoop?: boolean;
+  /** Start second of the most-replayed ("más visto") highlight window. */
+  peakStart?: number;
+  onReady?: (ready: boolean) => void;
+}) {
+  const focused = useIsFocused();
+  const appActive = useAppActive();
+  const running = focused && appActive;
+  const initialAt = windowLoop && peakStart != null && peakStart > 4 ? peakStart : null;
+  const [player] = useState(() => acquire(uri, initialAt));
+  useEffect(() => () => release(uri), [uri]);
+
+  const [shown, setShown] = useState(false);
+  const opacity = useSharedValue(0);
+  const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  // Cinematic entrance: a slow fade with a gentle pull-back (1.06 → 1).
+  const scale = useSharedValue(1.06);
+  const enter = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const onFirstFrame = () => {
+    // One read before fading in, so a reused player never shows a jump mid-fade.
+    if (windowLoop) syncCanvasWindow(player, player.currentTime, peakStart);
+    opacity.set(withTiming(1, { duration: 820, easing: Easing.out(Easing.cubic) }));
+    scale.set(withTiming(1, { duration: 1400, easing: Easing.out(Easing.cubic) }));
+    setShown(true);
+  };
+  useEffect(() => onReady?.(shown), [shown, onReady]);
+
+  useEffect(() => {
+    if (running) player.play();
+    else player.pause();
+  }, [running, player]);
+
+  // The pooled player may be shared with the synced "Vídeo" mode: loosen its
+  // seek precision only while the Canvas owns it, and restore it afterwards.
+  useEffect(() => {
+    if (!windowLoop) return;
+    setCanvasSeeks(player, true);
+    return () => setCanvasSeeks(player, false);
+  }, [windowLoop, player]);
+
+  // Loop the highlight from the player's own position events (pushed from the
+  // native side) instead of polling `currentTime`, which blocks the JS thread
+  // until the UI thread answers and made the Canvas stutter under load.
+  useEffect(() => {
+    if (!windowLoop || !running || !shown) return;
+    setTimeTicks(player, CANVAS_TICK_SEC);
+    // A tick can still report the old position while the jump back is in
+    // flight: ignore ticks briefly so it never seeks twice in a row.
+    let seekedAt = 0;
+    const sub = player.addListener('timeUpdate', ({ currentTime }) => {
+      if (Date.now() - seekedAt < 700) return;
+      if (syncCanvasWindow(player, currentTime, peakStart)) seekedAt = Date.now();
+    });
+    return () => {
+      sub.remove();
+      setTimeTicks(player, 0);
+    };
+  }, [windowLoop, running, shown, player, peakStart]);
+
+  return (
+    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, fade, enter]}>
+      <VideoView
+        player={player}
+        style={StyleSheet.absoluteFill}
+        contentFit="cover"
+        nativeControls={false}
+        allowsPictureInPicture={false}
+        surfaceType="textureView"
+        useExoShutter={false}
+        onFirstFrameRender={onFirstFrame}
+      />
+    </Animated.View>
   );
 }
 

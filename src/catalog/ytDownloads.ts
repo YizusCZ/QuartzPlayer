@@ -13,11 +13,12 @@
  *  - 'high'   → Opus ~160 kbps (itag 251)
  *  - 'normal' → AAC 128 kbps  (itag 140) — smallest file size
  */
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
+import { createDownloadResumable } from 'expo-file-system/legacy';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { hash } from '@/library/bytes';
-import { musicDir } from '@/library/scanner';
+import { artworkDir, musicDir } from '@/library/scanner';
 import type { Track } from '@/library/types';
 import { useLibrary } from '@/store/library';
 import { useSettings } from '@/store/settings';
@@ -135,18 +136,42 @@ function target(title: string, artist: string, videoId: string, ext: string): Fi
   return file;
 }
 
-/** Download and cache the thumbnail into the standard artwork cache. */
-async function downloadCover(videoId: string, thumbnail?: string): Promise<string | undefined> {
-  if (!thumbnail) return undefined;
+/** Look up a true 1:1 1200×1200 square album cover when YouTube only provides a 4:3 video thumbnail. */
+async function findSquareAlbumCover(artist: string, title: string, album?: string): Promise<string | undefined> {
   try {
-    const dir = new Directory(Paths.cache, 'artwork');
-    if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-    const file = new File(dir, `${hash(videoId)}.jpg`);
-    if (file.exists) return file.uri;
-    const res = await File.downloadFileAsync(thumbnail, file);
-    return res.uri;
+    const cleanAlb = album && !/single|sencillo|youtube/i.test(album) ? album : '';
+    const q = `${artist} ${cleanAlb || title}`.trim();
+    const res = await fetch(
+      `https://itunes.apple.com/search?entity=${cleanAlb ? 'album' : 'song'}&limit=3&term=${encodeURIComponent(q)}`,
+    );
+    if (!res.ok) return undefined;
+    const json = (await res.json()) as { results?: { artworkUrl100?: string }[] };
+    return json.results?.[0]?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/1200x1200bb.');
   } catch {
-    return thumbnail;
+    return undefined;
+  }
+}
+
+/** Download and cache the thumbnail into persistent Documents/artwork storage. */
+async function downloadCover(
+  videoId: string,
+  thumbnail?: string,
+  meta?: { artist: string; title: string; album?: string },
+): Promise<string | undefined> {
+  let targetUrl = thumbnail;
+  if ((!targetUrl || /i\.ytimg\.com/.test(targetUrl)) && meta?.artist) {
+    const square = await findSquareAlbumCover(meta.artist, meta.title, meta.album);
+    if (square) targetUrl = square;
+  }
+  if (!targetUrl) return undefined;
+  try {
+    const file = new File(artworkDir(), `${hash(videoId)}_hq.jpg`);
+    if (file.exists && (file.size ?? 0) > 0) return file.uri;
+    const task = createDownloadResumable(targetUrl, file.uri, {});
+    const res = await task.downloadAsync();
+    return res?.uri ?? targetUrl;
+  } catch {
+    return targetUrl;
   }
 }
 
@@ -211,8 +236,13 @@ async function run(item: YtDownloadItem) {
     const needsDetails = !item.album || item.album === item.title || item.album === 'YouTube Music' || !item.artist;
     const detailsP = needsDetails ? fetchSongDetails(key) : Promise.resolve(null);
     const coverP = detailsP.then((d) => {
-      const url = hiRes(d?.thumbnail || item.thumbnail);
-      return url ? downloadCover(key, url).then((uri) => ({ url, uri })) : undefined;
+      const url = hiRes(d?.thumbnail || item.thumbnail, 1200);
+      const art = cleanArtistName(item.artist || d?.artist || '');
+      const ttl = cleanSongTitle(d?.title || item.title || '');
+      return downloadCover(key, url, { artist: art, title: ttl, album: item.album || d?.album }).then((uri) => ({
+        url,
+        uri,
+      }));
     });
     const info = await YouTubeModule.resolve(key, streamQuality());
     const details = await detailsP;

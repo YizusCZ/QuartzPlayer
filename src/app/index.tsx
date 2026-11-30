@@ -14,7 +14,7 @@ import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Player } from '@/audio/engine';
 import { importFiles, scanLibrary } from '@/library/scanner';
-import { groupTracks, totalDuration } from '@/library/selectors';
+import { groupTracks, totalDuration, type Group } from '@/library/selectors';
 import type { Track } from '@/library/types';
 import { DownloadsButton } from '@/components/DownloadsSheet';
 import { MiniPlayer, MINI_PLAYER_HEIGHT } from '@/components/MiniPlayer';
@@ -30,6 +30,9 @@ import { useScan } from '@/store/scan';
 import { useUI } from '@/store/ui';
 import { useSettings } from '@/store/settings';
 import { tap } from '@/lib/haptics';
+import { openUnifiedArtist } from '@/lib/unifiedCatalog';
+import { useAlbumMotion, useArtistMedia } from '@/media/motion';
+import { useDedications } from '@/store/dedications';
 import { YouTubeHome } from '@/youtube/YouTubeHome';
 import { colors, fonts, radius, useAccent, withAlpha } from '@/theme';
 
@@ -52,19 +55,22 @@ export default function Home() {
   const libraryRef = useTourRef('home.library');
   const scan = useScan();
   const showToast = useUI((s) => s.showToast);
+  const dedicationsCount = useDedications((s) => s.items.length);
 
   const tracks = useMemo(() => Object.values(tracksMap), [tracksMap]);
   // Grouping the whole library is the expensive part: only when the songs change, not on every play.
   const groups = useMemo(() => {
     const albums = groupTracks(tracks, 'albums');
+    const artistList = groupTracks(tracks, 'artists');
     const newest = (g: { tracks: Track[] }) => g.tracks.reduce((m, t) => Math.max(m, t.addedAt), 0);
     return {
       hours: totalDuration(tracks) / 3600,
       albums: albums.length,
-      artists: groupTracks(tracks, 'artists').length,
+      artists: artistList.length,
       genres: groupTracks(tracks, 'genres').length,
       folders: groupTracks(tracks, 'folders').length,
       recentAlbums: [...albums].sort((a, b) => newest(b) - newest(a)).slice(0, 12),
+      featuredArtists: [...artistList].sort((a, b) => b.tracks.length - a.tracks.length).slice(0, 12),
     };
   }, [tracks]);
   const recent = useMemo(
@@ -137,12 +143,14 @@ export default function Home() {
         QUARTZ
       </Txt>
       <View style={styles.headerIcons}>
-        {/* Library search only; YouTube Music has its own search in its tab. */}
-        {tab === 'local' ? (
-          <TourTarget id="home.search">
-            <IconButton icon="magnify" label="Buscar" onPress={() => router.push('/search')} />
-          </TourTarget>
-        ) : null}
+        {/* Unified search always pinned at the top across Biblioteca local & YouTube Music. */}
+        <TourTarget id="home.search">
+          <IconButton
+            icon="magnify"
+            label="Buscar"
+            onPress={() => router.push({ pathname: '/search', params: { scope: tab } })}
+          />
+        </TourTarget>
         <DownloadsButton />
         <IconButton icon="account-group-outline" label="Salas" onPress={() => router.push('/jam')} />
         <HelpButton tour={tab === 'local' ? 'home' : 'youtube'} />
@@ -227,6 +235,11 @@ export default function Home() {
                   }
                 />
                 <Chip
+                  icon="email-heart-outline"
+                  label={dedicationsCount > 0 ? `Dedicatorias · ${dedicationsCount}` : 'Dedicatorias'}
+                  onPress={() => router.push('/dedications')}
+                />
+                <Chip
                   icon="history"
                   label="Recientes"
                   onPress={() => router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })}
@@ -248,35 +261,30 @@ export default function Home() {
                 keyExtractor={(g) => g.key}
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.carousel}
-                renderItem={({ item }) => (
-                  <Pressable
-                    style={{ width: 138 }}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/songs',
-                        params: { filter: 'album', value: item.key, title: item.title },
-                      })
-                    }
-                    accessibilityRole="button"
-                    accessibilityLabel={`${item.title}, ${item.subtitle}`}
-                  >
-                    <View>
-                      <Artwork uri={item.artwork} seed={item.title} size={138} radius={radius.md} />
-                      {item.hiRes ? (
-                        <View style={styles.hrPin}>
-                          <HiResMark size="sm" />
-                        </View>
-                      ) : null}
-                    </View>
-                    <Txt variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8 }}>
-                      {item.title}
-                    </Txt>
-                    <Txt variant="caption" numberOfLines={1}>
-                      {item.subtitle}
-                    </Txt>
-                  </Pressable>
-                )}
+                renderItem={({ item }) => <HomeAlbumCard item={item} />}
               />
+
+              {/* ── artists carousel ── */}
+              {data.featuredArtists.length > 0 ? (
+                <>
+                  <SectionHead title="Artistas" action="Ver todos" onAction={() => router.push('/groups/artists')} />
+                  <FlatList
+                    horizontal
+                    data={data.featuredArtists}
+                    keyExtractor={(g) => g.key}
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.carousel}
+                    renderItem={({ item }) => (
+                      <HomeArtistCard
+                        name={item.title}
+                        subtitle={`${item.tracks.length} ${item.tracks.length === 1 ? 'canción' : 'canciones'}`}
+                        fallbackArtwork={item.artwork}
+                        onPress={() => openUnifiedArtist(item.title)}
+                      />
+                    )}
+                  />
+                </>
+              ) : null}
 
               {homePlaylists ? (
                 <TourTarget id="home.playlists">
@@ -414,6 +422,88 @@ export default function Home() {
 }
 
 /* ───────── pieces ───────── */
+
+function HomeAlbumCard({ item }: { item: Group }) {
+  const first = item.tracks[0];
+  const motion = useAlbumMotion(first?.albumArtist ?? first?.artist, item.title);
+  const hasMotion = !!(motion?.tall || motion?.square);
+  const coverUri =
+    item.artwork && !/i\.ytimg\.com/.test(item.artwork)
+      ? item.artwork
+      : (motion?.artwork ?? item.artwork);
+
+  return (
+    <Pressable
+      style={{ width: 138 }}
+      onPress={() =>
+        router.push({
+          pathname: '/songs',
+          params: { filter: 'album', value: item.key, title: item.title },
+        })
+      }
+      accessibilityRole="button"
+      accessibilityLabel={`${item.title}, ${item.subtitle}`}
+    >
+      <View>
+        <Artwork uri={coverUri} seed={item.title} size={138} radius={radius.md} />
+        {hasMotion ? (
+          <View style={styles.motionPin}>
+            <Icon name="motion-play-outline" size={13} color="#FFFFFF" />
+          </View>
+        ) : null}
+        {item.hiRes ? (
+          <View style={styles.hrPin}>
+            <HiResMark size="sm" />
+          </View>
+        ) : null}
+      </View>
+      <Txt variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8 }}>
+        {item.title}
+      </Txt>
+      <Txt variant="caption" numberOfLines={1}>
+        {item.subtitle}
+      </Txt>
+    </Pressable>
+  );
+}
+
+function HomeArtistCard({
+  name,
+  subtitle,
+  fallbackArtwork,
+  onPress,
+}: {
+  name: string;
+  subtitle: string;
+  fallbackArtwork?: string;
+  onPress: () => void;
+}) {
+  const media = useArtistMedia(name, { background: true });
+  const hasVideo = !!(media?.video || media?.wideVideo);
+  return (
+    <Pressable
+      style={{ width: 108, alignItems: 'center' }}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${name}, ${subtitle}`}
+    >
+      <View>
+        <Artwork uri={media?.artwork ?? fallbackArtwork} seed={name} size={98} radius={49} />
+        {hasVideo ? (
+          <View style={styles.artistMotionBadge}>
+            <Icon name="motion-play-outline" size={12} color="#FFFFFF" />
+          </View>
+        ) : null}
+      </View>
+      <Txt variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8, fontSize: 14, textAlign: 'center' }}>
+        {name}
+      </Txt>
+      <Txt variant="caption" numberOfLines={1} style={{ fontSize: 12, textAlign: 'center' }}>
+        {subtitle}
+      </Txt>
+    </Pressable>
+  );
+}
 
 function RecentCard({ track, onPress }: { track: Track; onPress: () => void }) {
   return (
@@ -590,6 +680,30 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   hrPin: { position: 'absolute', right: 6, bottom: 6 },
+  motionPin: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(15,15,20,0.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  artistMotionBadge: {
+    position: 'absolute',
+    right: 2,
+    bottom: 2,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(15,15,20,0.72)',
+    borderWidth: 1.5,
+    borderColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   listCard: {
     marginHorizontal: 16,
     borderRadius: radius.md,

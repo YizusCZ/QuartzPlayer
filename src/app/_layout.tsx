@@ -19,6 +19,7 @@ import { startLibraryWatch } from '@/library/scanner';
 import { startUpdateChecks } from '@/lib/appUpdate';
 import { recoverPendingPick } from '@/lib/userMedia';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { DedicationSheet } from '@/components/DedicationSheet';
 import { TrackActions } from '@/components/TrackActions';
 import { GlobalImportSheet } from '@/components/ImportPlaylistSheet';
 import { GlassBackdrop } from '@/components/GlassBackdrop';
@@ -112,6 +113,7 @@ export default function RootLayout() {
             <Stack.Screen name="info" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
           </Stack>
           <TrackActions />
+          <DedicationSheet />
           <NewPlaylistSheet />
           <GlobalImportSheet />
           <UpdateSheet />

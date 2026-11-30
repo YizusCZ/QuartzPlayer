@@ -8,6 +8,7 @@
 import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import { createDownloadResumable } from 'expo-file-system/legacy';
 import {
   addListener,
   Asset,
@@ -67,16 +68,62 @@ function fileSource(uri: string): ByteSource & { close(): void } {
   };
 }
 
-function artworkDir(): Directory {
-  const dir = new Directory(Paths.cache, 'artwork');
+/**
+ * Persistent artwork folder inside Documents/artwork (excluded from audio scanning via APP_DIRS)
+ * so Android OS cache purges never wipe extracted local library covers.
+ */
+export function artworkDir(): Directory {
+  const dir = new Directory(Paths.document, 'artwork');
   if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
   return dir;
+}
+
+const FOLDER_COVER_NAMES = [
+  'cover.jpg',
+  'cover.jpeg',
+  'cover.png',
+  'folder.jpg',
+  'folder.jpeg',
+  'folder.png',
+  'album.jpg',
+  'front.jpg',
+];
+const folderCoverMemo = new Map<string, string | null>();
+
+function findFolderCover(folderPath: string): string | undefined {
+  if (!folderPath || !folderPath.startsWith('/')) return undefined;
+  if (folderCoverMemo.has(folderPath)) return folderCoverMemo.get(folderPath) ?? undefined;
+  try {
+    const folderUri = `file://${folderPath.replace(/\/$/, '')}`;
+    for (const name of FOLDER_COVER_NAMES) {
+      const candidate = new File(`${folderUri}/${name}`);
+      if (candidate.exists && (candidate.size ?? 0) > 0) {
+        folderCoverMemo.set(folderPath, candidate.uri);
+        return candidate.uri;
+      }
+    }
+  } catch {
+    // unreadable directory
+  }
+  folderCoverMemo.set(folderPath, null);
+  return undefined;
+}
+
+function isBrokenLocalArtwork(uri: string | undefined): boolean {
+  if (!uri) return true;
+  if (!uri.startsWith('file://')) return false;
+  try {
+    const f = new File(uri);
+    return !f.exists || (f.size ?? 1) === 0;
+  } catch {
+    return true;
+  }
 }
 
 function cacheArtwork(key: string, pic: Picture): string | undefined {
   try {
     const file = new File(artworkDir(), `${hash(key)}.${pic.mime.includes('png') ? 'png' : 'jpg'}`);
-    if (!file.exists) {
+    if (!file.exists || (file.size ?? 0) === 0) {
       file.create({ overwrite: true });
       file.write(pic.data);
     }
@@ -181,13 +228,28 @@ function buildTrack(
           : 'Sencillo'
         : folder.split('/').pop() || 'Álbum desconocido';
 
-  let artwork = embeddedArt(artist, album);
+  let artwork = embeddedArt(artist, album) ?? findFolderCover(folder);
 
   if (!artwork && isYt) {
     const vidMatch = /[[(]([\w-]{11})[\])]/.exec(c.filename);
     if (vidMatch?.[1]) {
-      const cached = new File(artworkDir(), `${hash(vidMatch[1])}.jpg`);
-      if (cached.exists) artwork = cached.uri;
+      const vid = vidMatch[1];
+      const cached = new File(artworkDir(), `${hash(vid)}.jpg`);
+      if (cached.exists && (cached.size ?? 0) > 0) {
+        artwork = cached.uri;
+      } else {
+        const legacyCached = new File(new Directory(Paths.cache, 'artwork'), `${hash(vid)}.jpg`);
+        if (legacyCached.exists && (legacyCached.size ?? 0) > 0) {
+          try {
+            legacyCached.copySync(cached);
+            artwork = cached.uri;
+          } catch {
+            artwork = legacyCached.uri;
+          }
+        } else {
+          artwork = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+        }
+      }
     }
   }
   return {
@@ -304,6 +366,7 @@ async function doScan(manual: boolean) {
       setScan({ message: (e as Error).message });
     }
 
+    folderCoverMemo.clear();
     const { tracks: known, skipped: knownSkipped } = useLibrary.getState();
     const skipShort = useSettings.getState().skipShortClips;
     const tracks: Record<string, Track> = {};
@@ -311,9 +374,14 @@ async function doScan(manual: boolean) {
     const fresh: Candidate[] = [];
     for (const c of candidates) {
       const prev = known[c.id];
-      if (prev && prev.mtime === c.modified) tracks[c.id] = prev;
-      else if (knownSkipped[c.id] === c.modified) skipped[c.id] = c.modified;
-      else fresh.push(c);
+      const coverAlive = prev ? !isBrokenLocalArtwork(prev.artwork) : false;
+      if (prev && prev.mtime === c.modified && (coverAlive || (!manual && !prev.artwork))) {
+        tracks[c.id] = prev;
+      } else if (knownSkipped[c.id] === c.modified && !manual) {
+        skipped[c.id] = c.modified;
+      } else {
+        fresh.push(c);
+      }
     }
     const removed = Object.keys(known).some((id) => !tracks[id]) && fresh.length === 0;
 
@@ -363,9 +431,13 @@ async function doScan(manual: boolean) {
     for (const t of Object.values(latest)) {
       const isYt = t.folder === 'YouTube' || t.folder.endsWith('/YouTube');
       if (!t.origin && !isYt) continue;
-      if (tracks[t.id] || new File(t.uri).exists) tracks[t.id] = t;
+      if (tracks[t.id] || new File(t.uri).exists) {
+        const cur = tracks[t.id];
+        tracks[t.id] = isBrokenLocalArtwork(t.artwork) && cur?.artwork ? { ...t, artwork: cur.artwork } : t;
+      }
     }
     if (changed) useLibrary.getState().setLibrary(tracks, skipped);
+    void healMissingCovers();
     setScan({ running: false, done: fresh.length, total: fresh.length, message: undefined });
   } catch (e) {
     setScan({ running: false, message: (e as Error).message });
@@ -375,16 +447,127 @@ async function doScan(manual: boolean) {
 let watching = false;
 let debounce: ReturnType<typeof setTimeout> | undefined;
 
+function isLowQualityYtCover(t: Track): boolean {
+  if (t.customArtwork) return false;
+  if (!t.artwork) return true;
+  if (/i\.ytimg\.com/.test(t.artwork)) return true;
+  // Old 480x360 letterboxed YouTube thumbnails were saved as `<hash>.jpg` (< 35 KB), whereas 1200x1200 square covers use `_hq.jpg` or `itunes_`.
+  const isYtTrack = t.folder === 'YouTube' || t.folder.endsWith('/YouTube');
+  if (isYtTrack && t.artwork.startsWith('file://') && !t.artwork.includes('_hq.') && !t.artwork.includes('itunes_')) {
+    try {
+      const f = new File(t.artwork);
+      return !f.exists || (f.size ?? 0) < 42_000;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+let healing = false;
+
 /**
- * Called once at launch: scans on first run, otherwise runs a quiet diff a few
- * seconds after start-up and then only when Android reports media changes.
+ * Self-heals local tracks whose cached cover file was wiped by OS cache cleanup,
+ * lacked embedded tags, or had a low-res 4:3 letterboxed YouTube thumbnail:
+ *  1. Re-reads embedded / folder cover into persistent Documents/artwork.
+ *  2. Upgrades missing or low-res letterboxed covers to true 1:1 1200×1200 square album covers from iTunes.
+ */
+export async function healMissingCovers() {
+  if (healing) return;
+  healing = true;
+  try {
+    const all = Object.values(useLibrary.getState().tracks);
+    const broken = all.filter((t) => !t.customArtwork && isBrokenLocalArtwork(t.artwork));
+
+    const repaired: Track[] = [];
+    for (let i = 0; i < broken.length; i++) {
+      const t = broken[i];
+      try {
+        if (t.uri.startsWith('file://') && new File(t.uri).exists) {
+          const reread = readTrack({
+            id: t.id,
+            uri: t.uri,
+            filename: t.filename,
+            source: t.source,
+            modified: t.mtime,
+            duration: t.duration,
+          });
+          if (reread.artwork && !isBrokenLocalArtwork(reread.artwork) && !/i\.ytimg\.com/.test(reread.artwork)) {
+            repaired.push({ ...t, artwork: reread.artwork });
+            continue;
+          }
+        }
+      } catch {
+        // continue to 1200x1200 square lookup below
+      }
+      if (i % 6 === 5) await yieldToUI();
+    }
+    if (repaired.length) useLibrary.getState().upsertTracks(repaired);
+
+    // Upgrade missing OR low-res 4:3 letterboxed covers to crisp 1200x1200 1:1 square covers (one lookup per album).
+    if (!useSettings.getState().motionArt) return;
+    const needsHqSquare = Object.values(useLibrary.getState().tracks).filter(
+      (t) => !t.customArtwork && (isBrokenLocalArtwork(t.artwork) || isLowQualityYtCover(t)),
+    );
+    const byAlbum = new Map<string, Track[]>();
+    for (const t of needsHqSquare) {
+      const artist = (t.albumArtist ?? t.artist ?? '').trim();
+      if (!artist || /^(unknown|desconocido|artista desconocido)$/i.test(artist)) continue;
+      const key = `${artist.toLowerCase()}\u0000${(t.album ?? '').toLowerCase()}`;
+      const bucket = byAlbum.get(key);
+      if (bucket) bucket.push(t);
+      else byAlbum.set(key, [t]);
+    }
+
+    let lookups = 0;
+    for (const [albumKey, group] of byAlbum) {
+      if (lookups >= 32) break;
+      lookups++;
+      const sample = group[0];
+      const hasAlb =
+        !!sample.album &&
+        !/^(unknown|desconocido|álbum desconocido|música|music|download|downloads|sencillo)$/i.test(sample.album) &&
+        !/ - single$/i.test(sample.album);
+      const q = `${sample.albumArtist ?? sample.artist} ${hasAlb ? sample.album : sample.title}`.trim();
+      try {
+        const res = await fetch(
+          `https://itunes.apple.com/search?entity=${hasAlb ? 'album' : 'song'}&limit=3&term=${encodeURIComponent(q)}`,
+        );
+        if (!res.ok) continue;
+        const json = (await res.json()) as { results?: { artworkUrl100?: string }[] };
+        const artUrl = json.results?.[0]?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/1200x1200bb.');
+        if (!artUrl) continue;
+        const dest = new File(artworkDir(), `itunes_${hash(albumKey)}_1200.jpg`);
+        const dl = await createDownloadResumable(artUrl, dest.uri, {}).downloadAsync().catch(() => null);
+        const finalUri = dl?.uri ?? artUrl;
+        useLibrary.getState().upsertTracks(group.map((tr) => ({ ...tr, artwork: finalUri })));
+      } catch {
+        // offline: retry next launch
+      }
+      await yieldToUI();
+    }
+  } finally {
+    healing = false;
+  }
+}
+
+/**
+ * Called once at launch: scans on first run, otherwise heals missing covers immediately
+ * and runs a quiet diff a few seconds after start-up.
  */
 export function startLibraryWatch() {
   if (watching) return;
   watching = true;
-  const first = useLibrary.getState().lastScan == null;
-  if (first) void scanLibrary({ manual: true });
-  else if (useSettings.getState().scanOnLaunch) setTimeout(() => void scanLibrary(), 4000);
+  const runStartupCheck = () => {
+    const first = useLibrary.getState().lastScan == null;
+    if (first) void scanLibrary({ manual: true });
+    else {
+      void healMissingCovers();
+      if (useSettings.getState().scanOnLaunch) setTimeout(() => void scanLibrary(), 2500);
+    }
+  };
+  if (useLibrary.persist.hasHydrated()) runStartupCheck();
+  else useLibrary.persist.onFinishHydration(runStartupCheck);
   if (Platform.OS === 'android') {
     try {
       addListener(() => {

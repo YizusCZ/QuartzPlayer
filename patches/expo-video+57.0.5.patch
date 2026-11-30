@@ -1,0 +1,17 @@
+diff --git a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
+--- a/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
++++ b/node_modules/expo-video/android/src/main/java/expo/modules/video/player/VideoPlayerLoadControl.kt
+@@ -7,6 +7,13 @@
+ 
+ @UnstableApi
+ class VideoPlayerLoadControl : DefaultLoadControl() {
++  init {
++    // Quartz: keep the last 30 s already played. Looping a highlight window (or
++    // restarting a loop) then seeks inside memory instead of re-downloading the
++    // stream, which is what made the Canvas stall each time it restarted.
++    backBufferDurationUs = Util.msToUs(30_000)
++  }
++
+   private var targetBufferMs: Long
+     get() = maxBufferUs / 1000
+     set(value) {

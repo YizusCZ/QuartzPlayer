@@ -24,6 +24,13 @@ export type YtSong = {
   duration?: number;
   /** Has an official / uploaded music video (not just the album art). */
   video?: boolean;
+  /**
+   * YouTube Music's own label for the video: 'MUSIC_VIDEO_TYPE_OMV' is an
+   * official music video, '_UGC' a user upload, '_ATV' just the album art.
+   */
+  videoType?: string;
+  /** The credited name links to a verified artist page (not just any channel). */
+  byArtist?: boolean;
 };
 export type YtCollection = {
   kind: 'collection';
@@ -41,7 +48,14 @@ export type YtItem = YtSong | YtCollection | YtVideo | YtNav;
 export type YtSection = { title: string; strapline?: string; items: YtItem[] };
 export type YtChip = { title: string; browseId: string; params?: string };
 export type YtPage = {
-  header?: { title: string; subtitle?: string; thumbnail?: string };
+  header?: {
+    title: string;
+    subtitle?: string;
+    thumbnail?: string;
+    artist?: string;
+    artistBrowseId?: string;
+    pageType?: 'artist' | 'album' | 'playlist' | 'other';
+  };
   chips: YtChip[];
   sections: YtSection[];
   continuation?: string;
@@ -77,20 +91,22 @@ const text = (t: Json | undefined): string =>
  * 60–120 px thumbnail search results come with. Video stills get their
  * highest-resolution frame.
  */
-export function hiRes(url: string | undefined, px = 720): string | undefined {
+export function hiRes(url: string | undefined, px = 1000): string | undefined {
   if (!url) return undefined;
-  if (/googleusercontent\.com|ggpht\.com/.test(url))
-    return url.replace(/=w\d+-h\d+/, `=w${px}-h${px}`).replace(/=s\d+/, `=s${px}`);
+  if (/googleusercontent\.com|ggpht\.com/.test(url)) {
+    return url
+      .replace(/=w\d+-h\d+[^&?]*/, `=w${px}-h${px}-l95-rj`)
+      .replace(/=s\d+[^&?]*/, `=s${px}`);
+  }
   const vid = /i\.ytimg\.com\/vi(?:_webp)?\/([\w-]{11})\//.exec(url);
   if (vid) return `https://i.ytimg.com/vi/${vid[1]}/hqdefault.jpg`;
   return url;
 }
 
 /** Largest thumbnail, re-requested sharp. */
-function thumb(node: Json | undefined): string | undefined {
+function thumb(node: Json | undefined, px = 720): string | undefined {
   const list = findKey(node, 'thumbnails') as Json[] | undefined;
-  // Shelves draw 150–260 dp: 400 px stays sharp and decodes far lighter than 720.
-  return hiRes(list?.[list.length - 1]?.url as string | undefined, 400);
+  return hiRes(list?.[list.length - 1]?.url as string | undefined, px);
 }
 
 function findKey(node: unknown, key: string, depth = 0): unknown {
@@ -144,6 +160,10 @@ function responsive(r: Json): YtItem | null {
       thumbnail: thumb(r.thumbnail),
       duration: dur,
       video: !!type && type !== 'MUSIC_VIDEO_TYPE_ATV',
+      videoType: type,
+      byArtist:
+        artistRun?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs
+          ?.browseEndpointContextMusicConfig?.pageType === 'MUSIC_PAGE_TYPE_ARTIST',
     };
   }
   const browse = r.navigationEndpoint?.browseEndpoint as Json | undefined;
@@ -246,10 +266,23 @@ function parse(root: Json): YtPage {
         continue;
       }
       if (HEADERS_R.includes(key) && !page.header) {
+        const strapRuns = (v.straplineTextOne?.runs as Json[] | undefined) ?? [];
+        const subRuns = (v.subtitle?.runs as Json[] | undefined) ?? [];
+        const artistRun = [...strapRuns, ...subRuns].find(
+          (r) => pageOf(r.navigationEndpoint?.browseEndpoint) === 'artist',
+        );
+        const isArtistHeader = key === 'musicImmersiveHeaderRenderer' || key === 'musicVisualHeaderRenderer';
+        const subText = [text(v.subtitle), text(v.secondSubtitle), text(v.straplineTextOne)]
+          .filter(Boolean)
+          .join(' · ');
+        const looksLikeAlbum = /^(álbum|album|ep|sencillo|single)\b/i.test(text(v.subtitle).trim());
         page.header = {
           title: text(v.title),
-          subtitle: [text(v.subtitle), text(v.secondSubtitle), text(v.straplineTextOne)].filter(Boolean).join(' · '),
-          thumbnail: thumb(v.thumbnail ?? v.foregroundThumbnail),
+          subtitle: subText,
+          thumbnail: thumb(v.thumbnail ?? v.foregroundThumbnail, 1080),
+          artist: cleanArtistName((artistRun?.text as string | undefined) ?? text(v.straplineTextOne)),
+          artistBrowseId: artistRun?.navigationEndpoint?.browseEndpoint?.browseId as string | undefined,
+          pageType: isArtistHeader ? 'artist' : looksLikeAlbum ? 'album' : undefined,
         };
       }
       if (key === 'chipCloudChipRenderer') {

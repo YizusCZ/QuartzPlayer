@@ -10,6 +10,7 @@ import {
 } from '@/catalog/ytDownloads';
 import { deleteImported } from '@/library/scanner';
 import type { Track } from '@/library/types';
+import { openUnifiedAlbum, openUnifiedArtist } from '@/lib/unifiedCatalog';
 import { pick } from '@/lib/userMedia';
 import { trackById, useLibrary } from '@/store/library';
 import { useUI } from '@/store/ui';
@@ -22,7 +23,7 @@ import { Txt } from './ui/Txt';
 /** Global sheets driven by `useUI`: per-track actions and "add to playlist". */
 export function TrackActions() {
   useAccent();
-  const { actionsFor, actionsCtx, addToPlaylist, close, pickPlaylist, showToast, openCover } = useUI();
+  const { actionsFor, actionsCtx, addToPlaylist, close, pickPlaylist, showToast, openCover, openDedicate } = useUI();
   const track = useLibrary((s) => trackById(s, actionsFor ?? undefined));
   const fav = useLibrary((s) => (actionsFor ? !!s.favorites[actionsFor] : false));
   const playlists = useLibrary((s) => s.playlists);
@@ -93,32 +94,23 @@ export function TrackActions() {
               onPress={act(() => useLibrary.getState().toggleFavorite(track.id))}
             />
             <SheetItem
+              icon="email-heart-outline"
+              label="Dedicar canción…"
+              onPress={() => {
+                const id = track.id;
+                close();
+                setTimeout(() => openDedicate(id), 280);
+              }}
+            />
+            <SheetItem
               icon="album"
               label="Ir al álbum"
-              onPress={act(() =>
-                router.push({
-                  pathname: '/songs',
-                  params: {
-                    filter: 'album',
-                    value: `${track.albumArtist ?? track.artist}\u0000${track.album}`,
-                    title: track.album,
-                  },
-                }),
-              )}
+              onPress={act(() => openUnifiedAlbum(track.album, track.albumArtist ?? track.artist))}
             />
             <SheetItem
               icon="account-music"
               label="Ir al artista"
-              onPress={act(() =>
-                router.push({
-                  pathname: '/songs',
-                  params: {
-                    filter: 'artist',
-                    value: track.albumArtist ?? track.artist,
-                    title: track.albumArtist ?? track.artist,
-                  },
-                }),
-              )}
+              onPress={act(() => openUnifiedArtist(track.albumArtist ?? track.artist))}
             />
             <SheetItem
               icon="image-edit-outline"

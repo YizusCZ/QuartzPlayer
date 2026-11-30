@@ -2,7 +2,7 @@ import { StyleSheet } from 'react-native';
 import Animated, { FadeInUp, FadeOutDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUI } from '@/store/ui';
-import { colors } from '@/theme';
+import { colors, glassEdge } from '@/theme';
 import { Txt } from './ui/Txt';
 
 export function Toast() {
@@ -26,11 +26,15 @@ const styles = StyleSheet.create({
   toast: {
     position: 'absolute',
     alignSelf: 'center',
-    backgroundColor: colors.surface3,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
+    backgroundColor: colors.floating,
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: 22,
+    ...glassEdge,
+    shadowColor: '#000',
+    shadowOpacity: 0.45,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 14,
   },
 });

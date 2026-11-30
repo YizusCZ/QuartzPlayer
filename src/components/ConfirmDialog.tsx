@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import { tap } from '@/lib/haptics';
 import { useUI, type ConfirmRequest } from '@/store/ui';
-import { colors, radius, useAccent, withAlpha } from '@/theme';
+import { colors, glassEdge, radius, useAccent, withAlpha } from '@/theme';
 import { Artwork } from './ui/Artwork';
 import { Icon } from './ui/Icon';
 import { Txt } from './ui/Txt';
@@ -90,7 +90,7 @@ export function ConfirmDialog() {
 }
 
 const styles = StyleSheet.create({
-  backdrop: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.65)' },
+  backdrop: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.76)' },
   center: {
     position: 'absolute',
     left: 0,
@@ -103,15 +103,19 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    maxWidth: 340,
+    maxWidth: 344,
     alignItems: 'center',
     paddingHorizontal: 22,
     paddingTop: 26,
     paddingBottom: 20,
     borderRadius: radius.xl,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
+    backgroundColor: colors.floating,
+    ...glassEdge,
+    shadowColor: '#000',
+    shadowOpacity: 0.55,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 12 },
+    elevation: 20,
   },
   hero: { marginBottom: 16 },
   pin: {
@@ -124,7 +128,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 3,
-    borderColor: colors.surface,
+    borderColor: colors.floating,
   },
   halo: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
   title: { textAlign: 'center' },
@@ -139,6 +143,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cancel: { backgroundColor: colors.surface3 },
+  cancel: {
+    backgroundColor: colors.floatingControl,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
   pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
 });

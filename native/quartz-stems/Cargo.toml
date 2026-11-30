@@ -1,0 +1,54 @@
+[package]
+name = "quartz-stems"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motor de transiciones stem-aware (mezcla inteligente local) para Quartz"
+
+[lib]
+name = "quartz_stems"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Inferencia ONNX (separación en 4 stems) + STFT para modelos espectrales.
+onnx = ["dep:ort", "dep:rustfft"]
+# Decodificación de ventanas PCM y resampling.
+decode = ["dep:symphonia", "resample"]
+# Resampling (Rubato); necesario en Android cuando la pista no es de 44,1 kHz.
+resample = ["dep:rubato"]
+# Todo lo que usa la app Android.
+mobile = ["onnx", "resample"]
+# Delegados de hardware (cada uno exige la build de ONNX Runtime correspondiente).
+cuda = ["onnx", "ort/cuda"]
+tensorrt = ["onnx", "ort/tensorrt"]
+openvino = ["onnx", "ort/openvino"]
+nnapi = ["onnx", "ort/nnapi"]
+qnn = ["onnx", "ort/qnn"]
+
+[dependencies]
+# El núcleo DSP (mezclador, biquads, VAD, beat tracking, WSOLA, limitador,
+# scheduler y ring buffers) no depende de nada: compila y se prueba offline.
+ort = { version = "=2.0.0-rc.10", optional = true, default-features = false, features = ["std", "load-dynamic"] }
+rustfft = { version = "6.2", optional = true }
+symphonia = { version = "0.5", optional = true, default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm", "aac", "isomp4"] }
+rubato = { version = "0.16", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[profile.bench]
+inherits = "release"
+strip = false
+debug = true
+
+[[example]]
+name = "spleeter_check"
+required-features = ["onnx", "decode"]

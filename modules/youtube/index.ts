@@ -36,7 +36,8 @@ export type YtVideoStream = { url: string; width: number; height: number; durati
 type Native = {
   resolve(videoId: string): Promise<YtStream>;
   resolveAudio?(videoId: string, quality?: string): Promise<YtStream>;
-  resolveVideo(videoId: string): Promise<YtVideoStream>;
+  /** `maxHeight`: tallest stream wanted (720 by default; 1080 for full-screen Canvas). */
+  resolveVideo(videoId: string, maxHeight?: number): Promise<YtVideoStream>;
   search(
     query: string,
     filter: 'music_songs' | 'music_playlists' | 'music_albums' | 'music_videos',
@@ -64,7 +65,8 @@ export const YouTubeModule = {
     }
     return native.resolve(id);
   },
-  resolveVideo: (id: string) => (native ? native.resolveVideo(id) : Promise.reject(new Error('YouTube no disponible'))),
+  resolveVideo: (id: string, maxHeight = 720) =>
+    native ? native.resolveVideo(id, maxHeight) : Promise.reject(new Error('YouTube no disponible')),
   search: (q: string, filter: 'music_songs' | 'music_playlists' | 'music_albums' | 'music_videos' = 'music_songs') =>
     native ? native.search(q, filter) : Promise.resolve([]),
   playlist: (url: string) => (native ? native.playlist(url) : Promise.reject(new Error('YouTube no disponible'))),
