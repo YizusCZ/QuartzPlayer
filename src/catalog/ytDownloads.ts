@@ -25,7 +25,9 @@ import { useSettings } from '@/store/settings';
 import { persistStorage } from '@/store/storage';
 import { useUI } from '@/store/ui';
 import { YouTubeModule, type YtStream } from '../../modules/youtube';
-import { cleanArtistName, cleanSongTitle, fetchSongDetails, hiRes } from '@/youtube/music';
+import { cleanArtistName, cleanSongTitle, fetchSongDetails, hiRes, toTrack } from '@/youtube/music';
+import { Player } from '@/audio/engine';
+import { dropSavedCanvas, saveCanvasWithDownload } from '@/media/canvasDownloads';
 
 /* ───────── state ───────── */
 
@@ -307,6 +309,8 @@ async function run(item: YtDownloadItem) {
     useLibrary.getState().upsertTracks([track]);
     useLibrary.setState({ lastScan: Date.now() });
     useYtDownloads.getState().markDownloaded(key, track.id, { title, artist, thumbnail: artwork || coverUrl });
+    // "Descargar con Canvas": its clip too, keeping the moment picked while streaming.
+    void saveCanvasWithDownload(track, `yt:${key}`);
 
     // Update active stream track in memory if it was playing
     useLibrary.getState().patchTrack(`yt:${key}`, {
@@ -417,12 +421,25 @@ export function deleteDownloadedTrack(videoId: string): boolean {
   const track = trackId ? tracks[trackId] : undefined;
 
   if (track) {
+    // Only the file goes: the song stays in the queue (and keeps playing, from the
+    // same second) as its YouTube stream.
+    const online = toTrack({
+      videoId,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      thumbnail: track.artwork,
+      duration: track.duration,
+    });
+    useLibrary.getState().addRemote([online]);
+    Player.replaceTrack(track.id, online.id);
     try {
       new File(track.uri).delete();
     } catch {
       // already gone
     }
     removeTrack(track.id);
+    dropSavedCanvas(track.id);
   }
 
   // Also clean up any file in YouTube directory matching this videoId

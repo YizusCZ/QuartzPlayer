@@ -50,19 +50,23 @@ import {
   sendReaction,
 } from '@/jam/session';
 import { GlassBackdrop } from '@/components/GlassBackdrop';
+import { MiseBackdrop } from '@/components/MiseBackdrop';
+import { BottomDock, useDockInset } from '@/components/TabBar';
 import { GamesTab, GameStage } from '@/components/jam/RoomGames';
 import { gemFor, JAM_GEMS, songHidden, useGame, useJam, useJamProfile } from '@/jam/store';
 import type { Member, Reaction, RoomTrack } from '@/jam/types';
 import { formatTime } from '@/library/types';
 import { usePlayer } from '@/store/player';
-import { colors, fonts, glassOn, radius, useAccent, withAlpha } from '@/theme';
+import { colors, fonts, glassEdge, glassOn, miseOn, radius, useAccent, withAlpha } from '@/theme';
 import { searchSongs, toTrack, type YtSong } from '@/youtube/music';
 
 const LOBBY_ART = require('../../assets/images/jam-lobby.png');
 const WELCOME_ART = require('../../assets/images/jam-welcome.png');
 
 const EMOJIS = ['🔥', '❤️', '😂', '🙌', '🕺', '😮', '🎶'];
-const GLASS = 'rgba(20,20,22,0.78)';
+// Panels over the room's picture: smoked glass, or in Mise a darker, quieter smoke.
+const GLASS = miseOn ? 'rgba(10,9,12,0.62)' : 'rgba(20,20,22,0.78)';
+const EDGE = miseOn ? glassEdge : {};
 
 export default function JamScreen() {
   useAccent();
@@ -85,31 +89,46 @@ function Lobby({ initialCode }: { initialCode?: string }) {
   const [code, setCode] = useState(initialCode ? normalizeCode(initialCode) : '');
   const busy = status === 'connecting';
   const off = !jamAvailable || busy;
+  const dockInset = useDockInset();
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.base }}>
-      {glassOn ? <GlassBackdrop /> : null}
+      {glassOn ? <GlassBackdrop /> : miseOn ? <MiseBackdrop /> : null}
       <ScrollView
-        contentContainerStyle={{ paddingTop: insets.top + 4, paddingBottom: insets.bottom + 32, gap: 16 }}
+        contentContainerStyle={{ paddingTop: insets.top + 6, paddingBottom: dockInset, gap: 16 }}
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.topRow}>
-          <IconButton icon="chevron-left" size={28} label="Atrás" onPress={() => router.back()} />
-          <Txt variant="title" style={{ flex: 1 }}>
+          <Txt variant="display" style={{ flex: 1 }}>
             Salas
           </Txt>
         </View>
 
         <View style={styles.hero}>
           <View pointerEvents="none" style={styles.heroArt}>
-            <View style={[styles.heroGlow, { backgroundColor: withAlpha(colors.accent, 0.1) }]} />
-            <View style={[styles.heroGlowInner, { backgroundColor: withAlpha(colors.accent, 0.14) }]} />
+            {miseOn ? null : (
+              <>
+                <View style={[styles.heroGlow, { backgroundColor: withAlpha(colors.accent, 0.1) }]} />
+                <View style={[styles.heroGlowInner, { backgroundColor: withAlpha(colors.accent, 0.14) }]} />
+              </>
+            )}
+            {/* Mise: the two of them on an empty stage, a soft pool of light at their feet. */}
+            {miseOn ? (
+              <LinearGradient
+                colors={['rgba(255,240,220,0)', 'rgba(255,240,220,0.09)', 'rgba(255,240,220,0)']}
+                start={{ x: 0, y: 0.5 }}
+                end={{ x: 1, y: 0.5 }}
+                style={styles.heroFloor}
+              />
+            ) : null}
             <Image source={LOBBY_ART} style={styles.heroImage} contentFit="contain" />
           </View>
-          <View style={[styles.heroTag, { backgroundColor: withAlpha(colors.accent, 0.14) }]}>
-            <View style={styles.liveDot} />
-            <Txt style={[styles.heroTagText, { color: colors.accent }]}>SALAS EN VIVO</Txt>
-          </View>
+          {miseOn ? null : (
+            <View style={[styles.heroTag, { backgroundColor: withAlpha(colors.accent, 0.14) }]}>
+              <View style={styles.liveDot} />
+              <Txt style={[styles.heroTagText, { color: colors.accent }]}>SALAS EN VIVO</Txt>
+            </View>
+          )}
           <Txt variant="display" style={{ textAlign: 'center' }}>
             No hay como compartir la música
           </Txt>
@@ -128,8 +147,17 @@ function Lobby({ initialCode }: { initialCode?: string }) {
           </View>
         ) : null}
 
+        {status === 'error' && error ? (
+          <View style={[styles.errorBanner, { backgroundColor: withAlpha(colors.danger, 0.14) }]}>
+            <Icon name="alert-circle-outline" size={18} color={colors.danger} />
+            <Txt variant="caption" style={{ color: colors.text, flex: 1 }}>
+              {error}
+            </Txt>
+          </View>
+        ) : null}
+
         {/* who you are */}
-        <View style={styles.card}>
+        <View style={[styles.card, EDGE]}>
           <View style={styles.profile}>
             <Avatar name={profile.name} color={profile.color} size={60} />
             <View style={{ flex: 1, gap: 2 }}>
@@ -144,7 +172,7 @@ function Lobby({ initialCode }: { initialCode?: string }) {
             </View>
           </View>
           <View style={{ gap: 2 }}>
-            <Txt variant="label">TU MINERAL</Txt>
+            <Txt variant="label">TU AVATAR</Txt>
             <Txt variant="caption" style={{ fontSize: 12 }}>
               Así te reconocen en el chat, la cola y la lista de personas.
             </Txt>
@@ -165,7 +193,7 @@ function Lobby({ initialCode }: { initialCode?: string }) {
                   accessibilityState={{ checked: on }}
                   accessibilityLabel={g.name}
                 >
-                  <Gem color={g.color} size={30} />
+                  <Gem color={g.color} size={on ? 54 : 50} />
                   <Txt
                     variant="caption"
                     numberOfLines={1}
@@ -183,7 +211,7 @@ function Lobby({ initialCode }: { initialCode?: string }) {
         <Pressable
           disabled={off}
           onPress={() => (tap('medium'), void createRoom())}
-          style={({ pressed }) => [styles.action, off && { opacity: 0.5 }, pressed && { transform: [{ scale: 0.98 }] }]}
+          style={({ pressed }) => [styles.action, EDGE, off && { opacity: 0.5 }, pressed && { transform: [{ scale: 0.98 }] }]}
           accessibilityRole="button"
         >
           <View style={[styles.actionIcon, { backgroundColor: colors.accent }]}>
@@ -197,7 +225,7 @@ function Lobby({ initialCode }: { initialCode?: string }) {
         </Pressable>
 
         {/* join */}
-        <View style={styles.card}>
+        <View style={[styles.card, EDGE]}>
           <View style={{ gap: 2 }}>
             <Txt variant="heading">Entrar a una sala</Txt>
             <Txt variant="caption">Escribe el código de 6 caracteres que te compartieron.</Txt>
@@ -214,14 +242,6 @@ function Lobby({ initialCode }: { initialCode?: string }) {
               {busy ? 'Conectando…' : 'Entrar'}
             </Txt>
           </Pressable>
-          {status === 'error' && error ? (
-            <View style={styles.errorRow}>
-              <Icon name="alert-circle-outline" size={18} color={colors.danger} />
-              <Txt variant="caption" style={{ color: colors.danger, flex: 1 }}>
-                {error}
-              </Txt>
-            </View>
-          ) : null}
         </View>
 
         <View style={styles.features}>
@@ -242,6 +262,7 @@ function Lobby({ initialCode }: { initialCode?: string }) {
           ))}
         </View>
       </ScrollView>
+      <BottomDock current="rooms" />
     </View>
   );
 }
@@ -338,7 +359,7 @@ function Room() {
 
   return (
     <Animated.View style={[styles.room, dropStyle, { paddingBottom: keyboard || insets.bottom }]}>
-      {glassOn ? <GlassBackdrop /> : <RoomBackdrop uri={artwork} />}
+      {glassOn ? <GlassBackdrop /> : miseOn ? <MiseBackdrop artwork={artwork ?? null} /> : <RoomBackdrop uri={artwork} />}
 
       <GestureDetector gesture={pull}>
         <View>
@@ -348,12 +369,12 @@ function Room() {
               <TourTarget id="jam.code">
                 <Pressable
                   onPress={share}
-                  style={styles.codeChip}
+                  style={[styles.codeChip, EDGE]}
                   accessibilityRole="button"
                   accessibilityLabel="Invitar"
                 >
                   <View style={[styles.liveDot, reconnecting && { backgroundColor: colors.hires }]} />
-                  <Txt style={styles.code}>{code}</Txt>
+                  <Txt style={[styles.code, miseOn && styles.codeMise]}>{code}</Txt>
                   <Icon name="share-variant" size={16} color={colors.accent} />
                 </Pressable>
               </TourTarget>
@@ -700,7 +721,7 @@ function NowPlaying({ onAdd }: { onAdd: () => void }) {
           ) : null}
         </View>
         <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-          <Marquee variant="heading" text={track.title} />
+          <Marquee variant={miseOn ? 'title' : 'heading'} text={track.title} />
           <Txt variant="caption" numberOfLines={1}>
             {track.artist}
           </Txt>
@@ -1139,14 +1160,14 @@ function Avatar({ name, color, size, ring }: { name: string; color: string; size
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: ring ? colors.surface2 : withAlpha(color, 0.16),
-          borderColor: ring ? colors.bg : withAlpha(color, 0.7),
+          borderWidth: ring ? 2 : 0,
+          borderColor: colors.base,
         },
       ]}
       accessible
       accessibilityLabel={`${name}, ${gemFor(color).name}`}
     >
-      <Gem color={color} size={size * 0.64} />
+      <Gem color={color} size={ring ? size - 4 : size} />
     </View>
   );
 }
@@ -1385,12 +1406,22 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface2,
   },
   center: { alignItems: 'center', justifyContent: 'center' },
-  topRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 4 },
+  topRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 4 },
   hero: { marginHorizontal: 24, alignItems: 'center', gap: 10, paddingBottom: 6 },
   heroArt: { alignItems: 'center', justifyContent: 'center', marginBottom: 2 },
   heroGlow: { position: 'absolute', width: 260, height: 260, borderRadius: 130 },
   heroGlowInner: { position: 'absolute', width: 180, height: 180, borderRadius: 90 },
   heroImage: { width: 240, height: 228 },
+  heroFloor: { position: 'absolute', bottom: 0, width: 280, height: 22, borderRadius: 140 },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: radius.md,
+  },
   heroTag: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1410,16 +1441,16 @@ const styles = StyleSheet.create({
   },
   card: { marginHorizontal: 16, padding: 16, gap: 12, borderRadius: radius.lg, backgroundColor: GLASS },
   profile: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  gems: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 8 },
+  gems: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 6, marginHorizontal: -2 },
   gemChip: {
-    width: '23.5%',
+    width: '25%',
     alignItems: 'center',
     gap: 4,
     paddingVertical: 10,
     borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: 'transparent',
-    backgroundColor: colors.surface2,
+    backgroundColor: miseOn ? 'transparent' : colors.surface2,
   },
   leave: { paddingHorizontal: 20, paddingTop: 4, gap: 12, alignItems: 'stretch' },
   leaveIcon: {
@@ -1507,6 +1538,7 @@ const styles = StyleSheet.create({
   },
   liveDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.danger },
   code: { fontFamily: fonts.bold, fontSize: 17, letterSpacing: 3, color: colors.text },
+  codeMise: { fontFamily: fonts.condensedBold, fontSize: 21, letterSpacing: 5 },
   stack: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
   more: {
     width: 32,
@@ -1519,7 +1551,7 @@ const styles = StyleSheet.create({
     borderColor: colors.bg,
   },
   moreText: { fontFamily: fonts.bold, fontSize: 11, color: colors.text },
-  avatar: { alignItems: 'center', justifyContent: 'center', borderWidth: 2, overflow: 'hidden' },
+  avatar: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   person: {
     flexDirection: 'row',
     alignItems: 'center',

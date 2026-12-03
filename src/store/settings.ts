@@ -44,6 +44,8 @@ export const VISUALIZERS: { id: VisualizerId; name: string; detail: string; need
 /** Everything the player can show on its stage. */
 export type PlayerMode = 'cover' | VisualizerId;
 export type CanvasLook = 'none' | 'cine' | 'noir' | 'vintage' | 'dream' | 'scope';
+/** Canvas video quality: 480p, 720p or 1080p. */
+export type CanvasQuality = 'data' | 'balanced' | 'high';
 
 export type PaletteId = 'cover' | 'amber' | 'gold' | 'neon' | 'ice' | 'spectrum' | 'mono';
 
@@ -82,6 +84,9 @@ type Settings = {
   motionArt: boolean;
   /** Cinematic grade laid over the Canvas footage. */
   canvasLook: CanvasLook;
+  canvasQuality: CanvasQuality;
+  /** Save each song's Canvas clip with it when downloading, to watch it offline. */
+  canvasWithDownloads: boolean;
   /** Show what's playing as Discord Rich Presence (Android, Discord app installed). */
   discordPresence: boolean;
   /** While you are in a room, Discord shows a "join" button so friends can come in. */
@@ -111,6 +116,10 @@ type Settings = {
   ytDownloadQuality: YtDownloadQuality;
   /** Transiciones inteligentes entre canciones locales (separación en stems, Android). */
   smartTransitions: boolean;
+  /** Fade out the end of a song and fade in the next one (s); 0 is off. */
+  fadeSeconds: number;
+  /** Soften pause and play with a short fade. */
+  fadeOnPause: boolean;
   set: (patch: Partial<Omit<Settings, 'set'>>) => void;
 };
 
@@ -132,12 +141,15 @@ export const useSettings = create<Settings>()(
       discordRoomInvite: true,
       motionArt: true,
       canvasLook: 'none',
+      canvasQuality: 'balanced',
+      canvasWithDownloads: false,
       homeTab: 'local',
       barCount: 48,
       palette: 'amber',
       peakHold: true,
       sensitivity: 1,
-      accent: '#F08A24',
+      // Mise in white: the projection gives the colour.
+      accent: '#F5F1E8',
       ambientShare: true,
       quickModes: ['canvas', 'cover', 'cassette', 'lyrics'],
       lastVisualizer: 'canvas',
@@ -147,12 +159,14 @@ export const useSettings = create<Settings>()(
       homeRecent: true,
       ytDownloadQuality: 'best',
       smartTransitions: false,
+      fadeSeconds: 0,
+      fadeOnPause: false,
       set: (patch) => set(patch),
     }),
     {
       name: 'quartz.settings',
       storage: persistStorage(),
-      version: 2,
+      version: 3,
       migrate: (saved, version) => {
         let s = saved as Settings;
         if (version < 1) s = { ...s, autoVisualizer: false, ambientShare: true };
@@ -165,6 +179,8 @@ export const useSettings = create<Settings>()(
             quickModes: prevModes.includes('canvas') ? prevModes : ['canvas', ...prevModes.slice(0, 4)],
           };
         }
+        // The stem model is a beta that costs a lot: off for everyone once; it stays your choice after.
+        if (version < 3) s = { ...s, smartTransitions: false };
         return s;
       },
     },

@@ -28,19 +28,22 @@ import { TrackRow } from '@/components/ui/TrackRow';
 import { Txt } from '@/components/ui/Txt';
 import { tap } from '@/lib/haptics';
 import { friendlyError } from '@/lib/net';
-import {
-  localTracksForAlbum,
-  localTracksForArtist,
-  matchLocalTrack,
-  openUnifiedArtist,
-} from '@/lib/unifiedCatalog';
+import { localTracksForAlbum, localTracksForArtist, matchLocalTrack, openUnifiedArtist } from '@/lib/unifiedCatalog';
 import { useAlbumMotion, useArtistMedia } from '@/media/motion';
 import { useLibrary } from '@/store/library';
 import { currentTrackId, usePlayer } from '@/store/player';
 import { useUI } from '@/store/ui';
 import { colors, fonts, useAccent } from '@/theme';
 import { isSong, openCollection, playYt, SectionView, SongRow } from '@/youtube/components';
-import { browse, search as ytSearch, toTrack, type YtCollection, type YtPage, type YtSong } from '@/youtube/music';
+import {
+  audioTwin,
+  browse,
+  search as ytSearch,
+  toTrack,
+  type YtCollection,
+  type YtPage,
+  type YtSong,
+} from '@/youtube/music';
 
 async function resolveAndBrowse(
   rawId: string,
@@ -51,7 +54,8 @@ async function resolveAndBrowse(
   if (rawId.startsWith('artist:')) {
     const artistName = rawId.slice(7).trim() || fallbackTitle || '';
     const hits = await ytSearch(artistName, 'artists', signal);
-    const col = hits.find((x): x is YtCollection => x.kind === 'collection' && x.page === 'artist') ??
+    const col =
+      hits.find((x): x is YtCollection => x.kind === 'collection' && x.page === 'artist') ??
       hits.find((x): x is YtCollection => x.kind === 'collection');
     if (!col) throw new Error('No se encontró el artista en línea');
     return { resolvedId: col.browseId, data: await browse(col.browseId, col.params, signal) };
@@ -223,19 +227,36 @@ export default function YtBrowse() {
   const isAlbum = pageKind === 'album';
   const hasCinematicHero = isArtist || isAlbum || (pageKind === 'playlist' && !!header?.thumbnail);
 
+  const [twins, setTwins] = useState<Record<string, YtSong>>({});
   const main = useMemo(() => data?.sections.find((s) => s.items.filter(isSong).length >= 1), [data]);
   const songs = useMemo(() => {
     const raw = (main?.items.filter(isSong) ?? []) as YtSong[];
     const fallbackAlbum = isAlbum ? header?.title : undefined;
-    const fallbackArtist = isArtist ? pageTitle : (header?.artist || header?.subtitle?.split(' · ')?.[0]);
+    const fallbackArtist = isArtist ? pageTitle : header?.artist || header?.subtitle?.split(' · ')?.[0];
     const fallbackCover = isAlbum ? header?.thumbnail : undefined;
-    return raw.map((s) => ({
-      ...s,
-      album: (s.album && s.album !== s.title ? s.album : fallbackAlbum) || undefined,
-      artist: s.artist || fallbackArtist || 'Artista desconocido',
-      thumbnail: s.thumbnail || fallbackCover,
-    }));
-  }, [main, header, isAlbum, isArtist, pageTitle]);
+    return raw.map((s) => {
+      // An album plays as an album: each music video swapped for its audio-only twin.
+      const twin = isAlbum ? twins[s.videoId] : undefined;
+      return {
+        ...s,
+        ...(twin ? { videoId: twin.videoId, video: false, duration: twin.duration ?? s.duration } : null),
+        album: (s.album && s.album !== s.title ? s.album : fallbackAlbum) || undefined,
+        artist: s.artist || fallbackArtist || 'Artista desconocido',
+        thumbnail: s.thumbnail || fallbackCover,
+      };
+    });
+  }, [main, header, isAlbum, isArtist, pageTitle, twins]);
+
+  useEffect(() => {
+    if (!isAlbum || !main) return;
+    const ctrl = new AbortController();
+    const videos = (main.items.filter(isSong) as YtSong[]).filter((s) => s.video);
+    for (const s of videos)
+      void audioTwin(s, ctrl.signal).then(
+        (t) => t && !ctrl.signal.aborted && setTwins((m) => ({ ...m, [s.videoId]: t })),
+      );
+    return () => ctrl.abort();
+  }, [isAlbum, main]);
 
   const rest = useMemo(() => data?.sections.filter((s) => s !== main) ?? [], [data, main]);
 
@@ -312,7 +333,12 @@ export default function YtBrowse() {
       return;
     }
     if (songs.length) playYt(songs, 0, false);
-    else Player.playTracks(localOwned.map((t) => t.id), 0, { shuffle: false });
+    else
+      Player.playTracks(
+        localOwned.map((t) => t.id),
+        0,
+        { shuffle: false },
+      );
   };
 
   const handleShuffle = () => {
@@ -467,9 +493,7 @@ export default function YtBrowse() {
                   scrollY={scrollY}
                   playing={isCollectionPlaying}
                   disabled={!hasPlayable}
-                  onArtistPress={
-                    albumArtist ? () => openUnifiedArtist(albumArtist, header?.artistBrowseId) : undefined
-                  }
+                  onArtistPress={albumArtist ? () => openUnifiedArtist(albumArtist, header?.artistBrowseId) : undefined}
                   onPlay={handlePlay}
                   onShuffle={handleShuffle}
                   secondary={
@@ -542,9 +566,7 @@ export default function YtBrowse() {
               {extraLocalTracks.length > 0 ? (
                 <View style={styles.songsBlock}>
                   <View style={styles.topSongsHeader}>
-                    <Txt style={styles.sectionTitle}>
-                      {songs.length ? 'En tu dispositivo' : 'Canciones'}
-                    </Txt>
+                    <Txt style={styles.sectionTitle}>{songs.length ? 'En tu dispositivo' : 'Canciones'}</Txt>
                   </View>
                   {extraLocalTracks.slice(0, expandedTop || !songs.length ? 100 : 6).map((tr, idx) => (
                     <TrackRow

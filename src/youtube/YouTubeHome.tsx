@@ -77,10 +77,24 @@ type Props = {
   /** Opens straight on a search (e.g. "this artist on YouTube" from the player). */
   initialQuery?: string;
   initialFilter?: SearchFilter;
+  /** Extra YouTube Music pages appended under the home feed. */
+  extraPages?: string[];
+  /** Bottom padding for the list (the tab bar and mini player sit over it). */
+  bottomInset?: number;
 };
 
+const DEFAULT_EXTRAS = ['FEmusic_new_releases', 'FEmusic_charts', 'FEmusic_moods_and_genres'];
+
 /** YouTube Music: home, moods, new releases, charts, genres and search. Streaming only. */
-export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter }: Props) {
+export function YouTubeHome({
+  embedded,
+  listHeader,
+  initialQuery,
+  initialFilter,
+  extraPages = DEFAULT_EXTRAS,
+  bottomInset,
+}: Props) {
+  const extraKey = extraPages.join(',');
   useAccent();
   const insets = useSafeAreaInsets();
   const [chip, setChip] = useState<YtChip | null>(null);
@@ -95,7 +109,8 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
   const [suggested, setSuggested] = useState<{ q: string; items: string[] } | null>(null);
   const [chips, setChips] = useState<YtChip[]>([]);
   const [personal, setPersonal] = useState<YtSection | null>(null);
-  const key = chip ? chip.title : 'all';
+  const [attempt, setAttempt] = useState(0);
+  const key = `${chip ? chip.title : 'all'}#${attempt}`;
 
   // Yours, on top of what YouTube suggests to everyone. Waits for the home page: it is the extra.
   const homeReady = !!page;
@@ -116,11 +131,14 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
     const extras = chip
       ? Promise.resolve([] as YtSection[])
       : Promise.all(
-          ['FEmusic_new_releases', 'FEmusic_charts', 'FEmusic_moods_and_genres'].map((id) =>
-            browse(id, undefined, ctrl.signal)
-              .then((p) => p.sections)
-              .catch(() => [] as YtSection[]),
-          ),
+          extraKey
+            .split(',')
+            .filter(Boolean)
+            .map((id) =>
+              browse(id, undefined, ctrl.signal)
+                .then((p) => p.sections)
+                .catch(() => [] as YtSection[]),
+            ),
         ).then((all) => all.flat());
     home(chip ?? undefined, ctrl.signal)
       .then(async (h) => {
@@ -132,7 +150,7 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
       })
       .catch((e: Error) => !ctrl.signal.aborted && setPage({ key, chips: [], sections: [], error: friendlyError(e) }));
     return () => ctrl.abort();
-  }, [chip, key]);
+  }, [chip, key, extraKey]);
 
   // Search after a short pause in typing (Enter or a suggestion search at once).
   useEffect(() => {
@@ -225,51 +243,54 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: embedded ? 0 : insets.top + 4 }}>
-      <View style={[styles.header, embedded && { paddingLeft: 16 }]}>
-        {embedded ? null : <IconButton icon="chevron-left" size={28} label="Atrás" onPress={() => router.back()} />}
-        {searching ? (
-          <View style={styles.field}>
-            <Icon name="magnify" size={20} color={colors.textDim} />
-            <TextInput
-              autoFocus
-              value={q}
-              onChangeText={setQ}
-              placeholder="Canciones, artistas, álbumes"
-              placeholderTextColor={colors.textMute}
-              style={styles.input}
-              returnKeyType="search"
-              onSubmitEditing={() => setQuery(q.trim())}
-              autoCorrect={false}
+      {/* Inside Inicio the screen has its own header: none here. */}
+      {embedded ? null : (
+        <View style={styles.header}>
+          {embedded ? null : <IconButton icon="chevron-left" size={28} label="Atrás" onPress={() => router.back()} />}
+          {searching ? (
+            <View style={styles.field}>
+              <Icon name="magnify" size={20} color={colors.textDim} />
+              <TextInput
+                autoFocus
+                value={q}
+                onChangeText={setQ}
+                placeholder="Canciones, artistas, álbumes"
+                placeholderTextColor={colors.textMute}
+                style={styles.input}
+                returnKeyType="search"
+                onSubmitEditing={() => setQuery(q.trim())}
+                autoCorrect={false}
+              />
+              {busy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
+            </View>
+          ) : (
+            <View style={{ flex: 1 }}>
+              <Txt variant="caption" numberOfLines={1}>
+                {greeting()}
+              </Txt>
+              <Txt variant="title" numberOfLines={1} style={embedded && { fontSize: 19 }}>
+                {embedded ? 'Explora YouTube Music' : 'YouTube Music'}
+              </Txt>
+            </View>
+          )}
+          {embedded ? null : <DownloadsButton />}
+          {embedded ? null : (
+            <IconButton
+              icon={searching ? 'close' : 'magnify'}
+              label={searching ? 'Cerrar búsqueda' : 'Buscar'}
+              onPress={() => {
+                if (searching) {
+                  setSearching(false);
+                  setQ('');
+                  setQuery('');
+                } else {
+                  router.push({ pathname: '/search', params: { scope: 'youtube' } });
+                }
+              }}
             />
-            {busy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
-          </View>
-        ) : (
-          <View style={{ flex: 1 }}>
-            <Txt variant="caption" numberOfLines={1}>
-              {greeting()}
-            </Txt>
-            <Txt variant="title" numberOfLines={1} style={embedded && { fontSize: 19 }}>
-              {embedded ? 'Explora YouTube Music' : 'YouTube Music'}
-            </Txt>
-          </View>
-        )}
-        {embedded ? null : <DownloadsButton />}
-        {embedded ? null : (
-          <IconButton
-            icon={searching ? 'close' : 'magnify'}
-            label={searching ? 'Cerrar búsqueda' : 'Buscar'}
-            onPress={() => {
-              if (searching) {
-                setSearching(false);
-                setQ('');
-                setQuery('');
-              } else {
-                router.push({ pathname: '/search', params: { scope: 'youtube' } });
-              }
-            }}
-          />
-        )}
-      </View>
+          )}
+        </View>
+      )}
 
       {!searching && chips.length ? (
         <TourTarget id="yt.chips">
@@ -369,7 +390,7 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
           />
         )}
         ListHeaderComponent={searching ? null : listHeader}
-        contentContainerStyle={{ paddingBottom: MINI_PLAYER_HEIGHT + 60 }}
+        contentContainerStyle={{ paddingBottom: bottomInset ?? MINI_PLAYER_HEIGHT + 60 }}
         initialNumToRender={4}
         windowSize={7}
         keyboardDismissMode="on-drag"
@@ -378,9 +399,28 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
           loading ? (
             <ActivityIndicator style={{ marginTop: 48 }} color={colors.accent} />
           ) : (
-            <Txt variant="body" style={styles.empty}>
-              {error ? error : searching && !query ? 'Busca una canción, un artista o un álbum.' : 'Sin resultados.'}
-            </Txt>
+            <View style={{ alignItems: 'center', gap: 16 }}>
+              <Txt variant="body" style={styles.empty}>
+                {error ? error : searching && !query ? 'Busca una canción, un artista o un álbum.' : 'Sin resultados.'}
+              </Txt>
+              {error && !searching ? (
+                // No internet (or YouTube failed): load again without leaving the app.
+                <Pressable
+                  onPress={() => (tap('select'), setAttempt((n) => n + 1))}
+                  style={({ pressed }) => [
+                    styles.retry,
+                    { backgroundColor: colors.accent },
+                    pressed && { opacity: 0.8 },
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Icon name="refresh" size={18} color={colors.onAccent} />
+                  <Txt variant="bodyStrong" style={{ color: colors.onAccent }}>
+                    Recargar
+                  </Txt>
+                </Pressable>
+              ) : null}
+            </View>
           )
         }
       />
@@ -390,6 +430,14 @@ export function YouTubeHome({ embedded, listHeader, initialQuery, initialFilter 
 }
 
 const styles = StyleSheet.create({
+  retry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 22,
+    paddingVertical: 11,
+    borderRadius: 999,
+  },
   header: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 4, paddingBottom: 8 },
   field: {
     flex: 1,

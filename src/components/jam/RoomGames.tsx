@@ -900,7 +900,7 @@ const styles = StyleSheet.create({
   topRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   mystery: { alignItems: 'center' },
   disc: { width: 112, height: 112, alignItems: 'center', justifyContent: 'center' },
-  discMark: { position: 'absolute', fontFamily: fonts.bold, fontSize: 30, color: colors.bg },
+  discMark: { position: 'absolute', fontFamily: fonts.bold, fontSize: 30, color: colors.base },
   option: {
     flexDirection: 'row',
     alignItems: 'center',

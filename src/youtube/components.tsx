@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { router } from 'expo-router';
-import { Player } from '@/audio/engine';
+import { Player, prefetchStream } from '@/audio/engine';
 import { cancelYtDownload, confirmDeleteDownloads, useYtDownloads, useYtInLibrary } from '@/catalog/ytDownloads';
 import { Artwork } from '@/components/ui/Artwork';
 import { FormatBadge } from '@/components/ui/FormatBadge';
@@ -135,6 +135,8 @@ export const SongRow = memo(function SongRow({
   return (
     <Pressable
       onPress={onPress}
+      // The finger is down: start fetching its stream now, a moment before the tap ends.
+      onPressIn={() => !localMatch && prefetchStream(toTrack(song), false)}
       onLongPress={() => openMenu(song)}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface2 }]}
       accessibilityRole="button"
@@ -250,7 +252,8 @@ const Card = memo(function Card({ item, wide }: { item: YtCollection | YtVideo; 
           seed={item.title}
           size={Math.max(w, h)}
           radius={0}
-          style={{ width: w, height: h }}
+          // Artwork is square by default: wide video cards set their own shape.
+          style={{ width: w, height: h, aspectRatio: w / h }}
         />
         {item.kind === 'video' ? (
           <View style={styles.playBadge}>

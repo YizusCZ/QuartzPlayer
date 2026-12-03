@@ -13,9 +13,9 @@ import {
 import { router, useLocalSearchParams } from 'expo-router';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Player } from '@/audio/engine';
+import { Player, prefetchStream } from '@/audio/engine';
 import { cancelYtDownload, confirmDeleteDownloads, useYtDownloads, useYtInLibrary } from '@/catalog/ytDownloads';
-import { MiniPlayer, MINI_PLAYER_HEIGHT } from '@/components/MiniPlayer';
+import { BottomDock, useDockInset } from '@/components/TabBar';
 import { PlaylistCover } from '@/components/cassette/PlaylistCover';
 import { Artwork } from '@/components/ui/Artwork';
 import { FormatBadge, HiResMark } from '@/components/ui/FormatBadge';
@@ -127,13 +127,7 @@ function SuggestionText({ suggestion, typed }: { suggestion: string; typed: stri
   );
 }
 
-const YtResultSongRow = memo(function YtResultSongRow({
-  song,
-  onPress,
-}: {
-  song: YtSong;
-  onPress: () => void;
-}) {
+const YtResultSongRow = memo(function YtResultSongRow({ song, onPress }: { song: YtSong; onPress: () => void }) {
   const localMatch = useLibrary((s) => (!song.video ? matchLocalTrack(s.tracks, song) : undefined));
   const nowId = usePlayer(currentTrackId);
   const playing = usePlayer((s) => s.playing);
@@ -157,6 +151,8 @@ const YtResultSongRow = memo(function YtResultSongRow({
   return (
     <Pressable
       onPress={onPress}
+      // The finger is down: start fetching its stream now, a moment before the tap ends.
+      onPressIn={() => !localMatch && prefetchStream(toTrack(song), false)}
       onLongPress={openMenu}
       style={({ pressed }) => [styles.resultRow, pressed && { backgroundColor: colors.surface2 }]}
       accessibilityRole="button"
@@ -222,7 +218,13 @@ const YtResultSongRow = memo(function YtResultSongRow({
           <Icon name="play-box-outline" size={20} color={colors.accent} />
         </Pressable>
       ) : null}
-      <Pressable hitSlop={10} onPress={openMenu} style={styles.moreBtn} accessibilityRole="button" accessibilityLabel="Más opciones">
+      <Pressable
+        hitSlop={10}
+        onPress={openMenu}
+        style={styles.moreBtn}
+        accessibilityRole="button"
+        accessibilityLabel="Más opciones"
+      >
         <Icon name="dots-vertical" size={20} color={colors.textMute} />
       </Pressable>
     </Pressable>
@@ -309,7 +311,13 @@ const LocalAlbumResultRow = memo(function LocalAlbumResultRow({
       style={({ pressed }) => [styles.resultRow, pressed && { backgroundColor: colors.surface2 }]}
       accessibilityRole="button"
     >
-      <Artwork uri={motion?.artwork ?? group.artwork} fallbackUri={group.artwork} seed={group.title} size={50} radius={8} />
+      <Artwork
+        uri={motion?.artwork ?? group.artwork}
+        fallbackUri={group.artwork}
+        seed={group.title}
+        size={50}
+        radius={8}
+      />
       <View style={styles.resultMeta}>
         <Txt variant="bodyStrong" numberOfLines={1}>
           {group.title}
@@ -337,8 +345,11 @@ type YtUnifiedItem =
 export default function Search() {
   useAccent();
   const insets = useSafeAreaInsets();
+  const dockInset = useDockInset();
   const { width } = useWindowDimensions();
-  const params = useLocalSearchParams<{ scope?: SearchScope; q?: string; filter?: string }>();
+  const params = useLocalSearchParams<{ scope?: SearchScope; q?: string; filter?: string; tab?: string }>();
+  // Opened from the tab bar: a place of its own, no back arrow and no keyboard jumping up.
+  const asTab = params.tab === '1';
   const homeTab = useSettings((s) => s.homeTab);
 
   const initialScope: SearchScope =
@@ -422,9 +433,16 @@ export default function Search() {
   const localItems = useMemo<LocalUnifiedItem[]>(() => {
     if (!localQuery) return [];
     const out: LocalUnifiedItem[] = [];
+    if (filter === 'Todo' || filter === 'Canciones') {
+      localMatches.songs.forEach((track, songIndex) =>
+        out.push({ type: 'song', key: `sng:${track.id}`, track, songIndex }),
+      );
+    }
     if (filter === 'Todo' || filter === 'Artistas') {
       const cap = filter === 'Todo' ? 3 : localMatches.artists.length;
-      localMatches.artists.slice(0, cap).forEach((group) => out.push({ type: 'artist', key: `art:${group.key}`, group }));
+      localMatches.artists
+        .slice(0, cap)
+        .forEach((group) => out.push({ type: 'artist', key: `art:${group.key}`, group }));
     }
     if (filter === 'Todo' || filter === 'Álbumes') {
       const cap = filter === 'Todo' ? 4 : localMatches.albums.length;
@@ -436,11 +454,6 @@ export default function Search() {
         const count = playlist.trackIds.filter((id) => tracksMap[id] ?? remoteMap[id]).length;
         out.push({ type: 'playlist', key: `pl:${playlist.id}`, playlist, count });
       });
-    }
-    if (filter === 'Todo' || filter === 'Canciones') {
-      localMatches.songs.forEach((track, songIndex) =>
-        out.push({ type: 'song', key: `sng:${track.id}`, track, songIndex }),
-      );
     }
     return out;
   }, [localQuery, filter, localMatches, tracksMap, remoteMap]);
@@ -555,10 +568,22 @@ export default function Search() {
     const lists = ((by.Listas ?? []) as YtCollection[]).filter((c) => c.kind === 'collection');
 
     if (filter === 'Canciones') {
-      return songs.map((song, index) => ({ type: 'song', key: `yts:${song.videoId}:${index}`, song, pool: songs, index }));
+      return songs.map((song, index) => ({
+        type: 'song',
+        key: `yts:${song.videoId}:${index}`,
+        song,
+        pool: songs,
+        index,
+      }));
     }
     if (filter === 'Vídeos') {
-      return videos.map((song, index) => ({ type: 'song', key: `ytv:${song.videoId}:${index}`, song, pool: videos, index }));
+      return videos.map((song, index) => ({
+        type: 'song',
+        key: `ytv:${song.videoId}:${index}`,
+        song,
+        pool: videos,
+        index,
+      }));
     }
     if (filter === 'Artistas') {
       return artists.map((item, i) => ({ type: 'collection', key: `yta:${item.browseId}:${i}`, item }));
@@ -570,15 +595,20 @@ export default function Search() {
       return lists.map((item, i) => ({ type: 'collection', key: `ytl:${item.browseId}:${i}`, item }));
     }
 
+    // Songs first: that is what people search for; albums and artists after.
     const out: YtUnifiedItem[] = [];
+    songs
+      .slice(0, 14)
+      .forEach((song, index) =>
+        out.push({ type: 'song', key: `yts:${song.videoId}:${index}`, song, pool: songs, index }),
+      );
     artists.slice(0, 2).forEach((item, i) => out.push({ type: 'collection', key: `yta:${item.browseId}:${i}`, item }));
-    albums.slice(0, 2).forEach((item, i) => out.push({ type: 'collection', key: `ytal:${item.browseId}:${i}`, item }));
-    songs.slice(0, 14).forEach((song, index) =>
-      out.push({ type: 'song', key: `yts:${song.videoId}:${index}`, song, pool: songs, index }),
-    );
-    videos.slice(0, 3).forEach((song, index) =>
-      out.push({ type: 'song', key: `ytv:${song.videoId}:${index}`, song, pool: videos, index }),
-    );
+    albums.slice(0, 3).forEach((item, i) => out.push({ type: 'collection', key: `ytal:${item.browseId}:${i}`, item }));
+    videos
+      .slice(0, 3)
+      .forEach((song, index) =>
+        out.push({ type: 'song', key: `ytv:${song.videoId}:${index}`, song, pool: videos, index }),
+      );
     lists.slice(0, 3).forEach((item, i) => out.push({ type: 'collection', key: `ytl:${item.browseId}:${i}`, item }));
     return out;
   }, [ytQuery, ytData, filter]);
@@ -587,8 +617,7 @@ export default function Search() {
   const activeSuggestions = useMemo(() => {
     if (!inputFocused || !typed) return [];
     if (scope === 'local') return localSuggestions;
-    const raw =
-      suggestionCache.get(typed.toLowerCase()) ?? (ytHintsState?.q === typed ? ytHintsState.items : []);
+    const raw = suggestionCache.get(typed.toLowerCase()) ?? (ytHintsState?.q === typed ? ytHintsState.items : []);
     return raw.filter((x) => x.toLowerCase() !== typed.toLowerCase()).slice(0, 3);
   }, [inputFocused, typed, scope, localSuggestions, ytHintsState]);
 
@@ -639,19 +668,25 @@ export default function Search() {
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 8 }]}>
       <View style={[styles.capsule, glassEdge]}>
-        <Pressable
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-          hitSlop={8}
-          style={styles.capsuleIconBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Atrás"
-        >
-          <Icon name="arrow-left" size={22} color={colors.text} />
-        </Pressable>
+        {asTab ? (
+          <View style={styles.capsuleIconBtn}>
+            <Icon name="magnify" size={22} color={colors.textDim} />
+          </View>
+        ) : (
+          <Pressable
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            hitSlop={8}
+            style={styles.capsuleIconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Atrás"
+          >
+            <Icon name="arrow-left" size={22} color={colors.text} />
+          </Pressable>
+        )}
 
         <TextInput
           ref={inputRef}
-          autoFocus={!params.q}
+          autoFocus={!params.q && !asTab}
           value={q}
           onChangeText={(val) => {
             setQ(val);
@@ -659,9 +694,7 @@ export default function Search() {
           }}
           onFocus={() => setInputFocused(true)}
           onSubmitEditing={() => commitSearch(q)}
-          placeholder={
-            scope === 'youtube' ? 'Artistas, canciones, álbumes…' : 'Buscar en tu biblioteca local…'
-          }
+          placeholder={scope === 'youtube' ? 'Artistas, canciones, álbumes…' : 'Buscar en tu biblioteca local…'}
           placeholderTextColor={colors.textMute}
           style={styles.input}
           returnKeyType="search"
@@ -747,7 +780,7 @@ export default function Search() {
         <ScrollView
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          contentContainerStyle={{ paddingBottom: MINI_PLAYER_HEIGHT + 60 }}
+          contentContainerStyle={{ paddingBottom: dockInset }}
         >
           {recentQueries.length > 0 ? (
             <View style={styles.idleSection}>
@@ -832,7 +865,7 @@ export default function Search() {
           ListHeaderComponent={suggestionsHeader}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          contentContainerStyle={{ paddingBottom: MINI_PLAYER_HEIGHT + 64 }}
+          contentContainerStyle={{ paddingBottom: dockInset }}
           renderItem={({ item }) =>
             item.type === 'collection' ? (
               <YtResultCollectionRow item={item.item} onSelect={() => saveRecentQuery(q)} />
@@ -877,7 +910,7 @@ export default function Search() {
           ListHeaderComponent={suggestionsHeader}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          contentContainerStyle={{ paddingBottom: MINI_PLAYER_HEIGHT + 64 }}
+          contentContainerStyle={{ paddingBottom: dockInset }}
           renderItem={({ item }) => {
             if (item.type === 'artist') {
               return (
@@ -993,7 +1026,7 @@ export default function Search() {
         />
       )}
 
-      <MiniPlayer />
+      <BottomDock current="search" />
     </View>
   );
 }

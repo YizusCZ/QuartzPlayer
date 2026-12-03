@@ -94,9 +94,7 @@ const text = (t: Json | undefined): string =>
 export function hiRes(url: string | undefined, px = 1000): string | undefined {
   if (!url) return undefined;
   if (/googleusercontent\.com|ggpht\.com/.test(url)) {
-    return url
-      .replace(/=w\d+-h\d+[^&?]*/, `=w${px}-h${px}-l95-rj`)
-      .replace(/=s\d+[^&?]*/, `=s${px}`);
+    return url.replace(/=w\d+-h\d+[^&?]*/, `=w${px}-h${px}-l95-rj`).replace(/=s\d+[^&?]*/, `=s${px}`);
   }
   const vid = /i\.ytimg\.com\/vi(?:_webp)?\/([\w-]{11})\//.exec(url);
   if (vid) return `https://i.ytimg.com/vi/${vid[1]}/hqdefault.jpg`;
@@ -593,4 +591,43 @@ export async function radio(videoId: string, signal?: AbortSignal): Promise<YtSo
         duration: len ? seconds(len) : undefined,
       };
     });
+}
+
+/* ───────────── album songs as audio, not music videos ───────────── */
+
+const twinCache = new Map<string, YtSong | null>();
+const fold = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/\(.*?\)|\[.*?\]|official|video|oficial|audio|lyrics?|letra/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/**
+ * Album pages sometimes list a song by its music video, whose audio has an
+ * intro or skits (and lyrics then drift). The same song's audio-only upload,
+ * found by search; null when there's no clear match.
+ */
+export async function audioTwin(song: YtSong, signal?: AbortSignal): Promise<YtSong | null> {
+  if (!song.video) return null;
+  const hit = twinCache.get(song.videoId);
+  if (hit !== undefined) return hit;
+  try {
+    const found = await searchSongs(`${song.title} ${song.artist}`, signal);
+    const want = fold(song.title);
+    const twin =
+      found.find(
+        (s) =>
+          !s.video &&
+          s.videoId !== song.videoId &&
+          fold(s.title) === want &&
+          (!song.duration || !s.duration || Math.abs(s.duration - song.duration) < 45),
+      ) ?? null;
+    twinCache.set(song.videoId, twin);
+    return twin;
+  } catch {
+    return null;
+  }
 }

@@ -3,7 +3,7 @@
     "name": "Quartz",
     "slug": "quartz",
     "scheme": "quartz",
-    "version": "1.0.7",
+    "version": "1.0.9",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -28,7 +28,7 @@
         "android.permission.POST_NOTIFICATIONS"
       ],
       "predictiveBackGestureEnabled": false,
-      "versionCode": 10007
+      "versionCode": 10009
     },
     "web": {
       "favicon": "./assets/favicon.png"

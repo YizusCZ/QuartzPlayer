@@ -22,12 +22,14 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Track } from '@/library/types';
+import { useMedia } from '@/store/media';
 import { loadLyrics } from '@/lyrics/loader';
 import { YouTubeModule } from '../../modules/youtube';
+import { CANVAS_WINDOW_SEC, canvasHeight, canvasStart, warmClip } from './canvasClips';
 import { cleanArtistName, cleanSongTitle, search as ytMusicSearch } from '@/youtube/music';
 
 /** Length of the Canvas loop, in seconds. */
-export const CANVAS_WINDOW_SEC = 20;
+export { CANVAS_WINDOW_SEC } from './canvasClips';
 
 export type CanvasKind = 'anime' | 'official';
 export type CanvasPick = {
@@ -251,7 +253,7 @@ const hms = (s: string | undefined) => {
   return parts.reduce((acc, n) => acc * 60 + n, 0);
 };
 
-async function ytWebSearch(query: string, signal: AbortSignal): Promise<WebVideo[]> {
+async function ytWebSearch(query: string, signal: AbortSignal): Promise<WebVideo[] | null> {
   try {
     const res = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
       method: 'POST',
@@ -268,7 +270,7 @@ async function ytWebSearch(query: string, signal: AbortSignal): Promise<WebVideo
       }),
       signal,
     });
-    if (!res.ok) return [];
+    if (!res.ok) return null;
     const json = (await res.json()) as { contents?: unknown };
     const out: WebVideo[] = [];
     const walk = (node: unknown) => {
@@ -300,7 +302,23 @@ async function ytWebSearch(query: string, signal: AbortSignal): Promise<WebVideo
     walk(json.contents);
     return out;
   } catch {
-    return [];
+    // Failed (offline, blocked): not the same as "nothing found".
+    return null;
+  }
+}
+
+/** A video's real title and uploader (fast, public). Null when it can't be read. */
+async function oembed(videoId: string, signal: AbortSignal): Promise<{ title: string; author: string } | null> {
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`,
+      { signal },
+    );
+    if (!res.ok) return null;
+    const j = (await res.json()) as { title?: string; author_name?: string };
+    return j.title ? { title: j.title, author: j.author_name ?? '' } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -308,6 +326,10 @@ async function ytWebSearch(query: string, signal: AbortSignal): Promise<WebVideo
 
 type Candidate = {
   videoId: string;
+  /** Seen in the YouTube web results: title and channel are the uploader's own. */
+  web?: boolean;
+  /** Title and channel confirmed with YouTube (oEmbed). */
+  checked?: boolean;
   title: string;
   channel: string;
   duration?: number;
@@ -329,6 +351,8 @@ type SongKey = {
   duration: number;
   /** The title in its own script ("踊り子" for "Odoriko"), learnt from YouTube Music. */
   aliases: string[];
+  /** A Japanese / Korean / Chinese song (by its title, artist or own-script alias). */
+  native: boolean;
 };
 
 function songKey(track: Track): SongKey {
@@ -340,16 +364,49 @@ function songKey(track: Track): SongKey {
     orig: normText(`${track.title} ${track.album ?? ''}`),
     duration: track.duration,
     aliases: [],
+    native: CJK_RE.test(`${track.title} ${track.artist} ${track.album ?? ''}`),
   };
 }
 
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 const hasTitle = (key: SongKey, rawTitle: string) => {
   const t = normText(rawTitle);
-  return t.includes(key.title) || tight(t).includes(key.titleTight) || key.aliases.some((a) => tight(t).includes(a));
+  if (` ${t} `.includes(` ${key.title} `)) return true;
+  // Squeezed together only when long or in its own script: "iris" must not match "irisout".
+  const tt = tight(t);
+  const squeezed = (x: string) => (x.length >= 6 || CJK_RE.test(x)) && tt.includes(x);
+  return squeezed(key.titleTight) || key.aliases.some(squeezed);
 };
 
-const allowedWords = (key: SongKey, rawTitle: string) => {
-  const t = normText(rawTitle);
+/**
+ * The video is about this very song: it credits the artist, or one piece of its
+ * title (between |, quotes, dashes, brackets…) is exactly the song's title.
+ * "IRIS OUT" is not "Iris", "I'm a Believer" is not "Believer".
+ */
+const namesSong = (key: SongKey, c: { title: string; channel: string }) =>
+  credits(key, `${c.channel} ${c.title}`) || titlePiece(key, c.title);
+
+/** One piece of the title is exactly the song's ("Artist - Song", "Song | Artist"). */
+const titlePiece = (key: SongKey, title: string) => {
+  const pieces = title.split(/[|｜「」『』【】"“”«»/\-–—:()[\]{}・•~]+/);
+  return pieces.some((p) => {
+    const n = normTitle(p);
+    if (!n) return false;
+    const nt = tight(normText(p));
+    return n === key.title || nt === key.titleTight || key.aliases.includes(nt);
+  });
+};
+
+/** On the artist's own channel these are official visuals (lyric video, performance), not fan uploads. */
+const OFFICIAL_VISUAL_RE =
+  /\b(official\s*lyrics?\s*video|lyrics?\s*video|video\s*lyrics?|lyrics?|letra\s*oficial|letra|performance|visuali[sz]er|visualizador)\b/g;
+
+const LIVE_RE = /\b(live|en vivo|en directo|concierto|concert|session|sessions)\b/g;
+
+const allowedWords = (key: SongKey, rawTitle: string, officialSource = false, live = false) => {
+  let t = normText(rawTitle);
+  if (officialSource) t = t.replace(OFFICIAL_VISUAL_RE, ' ');
+  if (officialSource && live) t = t.replace(LIVE_RE, ' ');
   // A word is fine only when the song itself carries it ("… (Remix)", "… en español").
   const bad = t.match(UNOFFICIAL_RE)?.[1];
   if (bad && !key.orig.includes(bad)) return false;
@@ -371,6 +428,8 @@ function ownChannel(key: SongKey, channel: string) {
       ct === `${at}official` ||
       ct.startsWith(`${at}official`) ||
       (ct.startsWith(at) && /vevo$/.test(ct)) ||
+      // "AnuelVEVO" for "Anuel AA": VEVO channels use the artist's first name.
+      (/vevo$/.test(ct) && ct.length >= 8 && at.startsWith(ct.slice(0, -4)) && a.startsWith(`${c.slice(0, -4).trim()} `)) ||
       c.startsWith(`${a} `)
     );
   });
@@ -383,28 +442,61 @@ const credits = (key: SongKey, text: string) => {
 
 const viewsBonus = (views: number | undefined, per: number) => (views ? Math.min(6, Math.log10(views)) * per : 0);
 
-function scoreOfficial(key: SongKey, c: Candidate): number {
-  if (c.videoType === 'MUSIC_VIDEO_TYPE_ATV') return 0;
-  if (!hasTitle(key, c.title) || !allowedWords(key, c.title)) return 0;
-  const t = normText(c.title);
-  const isVideo = VIDEO_RE.test(t);
-  const isVisualizer = VISUALIZER_RE.test(t);
-  const words = isVideo ? 8 : isVisualizer ? 6 : 0;
+/**
+ * How good `c` is as this song's official video (0 = not at all). With `live`, the
+ * artist's own live or session footage counts too, a notch below everything else:
+ * only used when there is nothing better.
+ */
+function scoreOfficial(key: SongKey, c: Candidate, live = false): number {
+  if (c.videoType === 'MUSIC_VIDEO_TYPE_ATV' || c.videoType === 'MUSIC_VIDEO_TYPE_PODCAST_EPISODE') return 0;
+  // "Artist - Topic" channels only hold the cover as a still picture.
+  if (/(^|\s)-?\s*topic$/i.test(c.channel.trim())) return 0;
+  if (!hasTitle(key, c.title)) return 0;
   const durOff = key.duration > 30 && c.duration ? Math.abs(c.duration - key.duration) : undefined;
+  // A whole session, concert or album upload is not this song.
+  if (key.duration > 30 && c.duration && c.duration > key.duration * 2 + 30) return 0;
   // Credited by channel / YouTube Music's artist line. A title that merely names
   // the artist is how covers and "epic versions" by other channels slipped in.
   const credited = credits(key, c.channel);
   const own = ownChannel(key, c.channel);
+  // Uploaded by the artist: seen on their verified channel, or YouTube Music's official
+  // label confirmed by the real uploader (web results or oEmbed).
+  const officialSource =
+    (!!c.verifiedArtist && (own || credited)) ||
+    (c.videoType === 'MUSIC_VIDEO_TYPE_OMV' && (credited || own) && (!!c.web || !!c.checked));
+  if (!allowedWords(key, c.title, officialSource, live)) return 0;
+  const liveOnly = live && new RegExp(LIVE_RE.source).test(normText(c.title)) && !new RegExp(LIVE_RE.source).test(key.orig);
+  if (liveOnly) {
+    // "Beggin' Live From the AMAs", "Artist - Song (En Vivo)": led by the song, not another one's live.
+    let n = normTitle(c.title);
+    for (const a of key.artists) if (n.startsWith(`${a} `)) n = n.slice(a.length + 1).trim();
+    const led = titlePiece(key, c.title) || n === key.title || n.startsWith(`${key.title} `);
+    return led && (durOff == null || durOff <= 90) ? 61 : 0;
+  }
+  const t = normText(c.title);
+  const isVideo = VIDEO_RE.test(t);
+  const isVisualizer = VISUALIZER_RE.test(t);
+  const words = isVideo ? 8 : isVisualizer ? 6 : 0;
+  // An official lyric video or performance: real footage, a notch below the music video.
+  const officialVisual = officialSource && !words && new RegExp(OFFICIAL_VISUAL_RE.source).test(t);
 
   let score = 0;
-  if (c.videoType === 'MUSIC_VIDEO_TYPE_OMV') {
-    if (credited) score = 100 + (c.byArtist ? 6 : 0) + words;
+  // YouTube Music labels some fan uploads (lyric videos) as the artist's official video:
+  // once the real uploader is known, the label counts only on the artist's own channel.
+  if (c.videoType === 'MUSIC_VIDEO_TYPE_OMV' && (!c.checked || own || credited || c.verifiedArtist)) {
+    // Seen with its real title: it has to be just the song, or say it's the video
+    // (not "HADES tracklist", a teaser named after the album).
+    const plain = !(c.checked || c.web) || titlePiece(key, c.title) || words > 0 || officialVisual;
+    if (!plain) score = 0;
+    else if (credited || own) score = 100 + (c.byArtist ? 6 : 0) + words;
     // Credited to only one artist of a collaboration: trust an exact title of the same length.
-    else if (normTitle(c.title) === key.title && durOff != null && durOff <= 8) score = 85;
+    else if (plain && normTitle(c.title) === key.title && durOff != null && durOff <= 8) score = 85;
   } else if (c.verifiedArtist && (own || credited)) {
     // The artist's official channel: a video or visualizer, or a plain "Artist - Song" upload of the same length.
     if (words) score = 92 + words;
-    else if (durOff != null && durOff <= 20) score = 64;
+    else if (officialVisual) score = 78;
+    // A teaser or tracklist named after the album is not the song: the title must be just it.
+    else if (durOff != null && durOff <= 20 && titlePiece(key, c.title)) score = 64;
   } else if (own || (c.byArtist && credited)) {
     if (words) score = 80 + words;
   } else if (c.verified && isVideo && durOff != null && durOff <= 25) {
@@ -427,12 +519,17 @@ function scoreOfficial(key: SongKey, c: Candidate): number {
  * licensors label them ("Opening 2", "ED1"). A bare "… Ending" is not enough
  * (TV-channel credits, fan edits).
  */
+/** A licensor or studio, or an anime's own official channel. */
+function officialAnimeChannel(channel: string): boolean {
+  return (
+    ANIME_CHANNEL_RE.test(channel) ||
+    (/(公式|official|oficial)/i.test(channel) && /アニメ|anime|动画|애니/i.test(channel)) ||
+    /(テレ東アニメ|フジテレビ|アニプレックス|tvアニメ|アニメ公式)/i.test(channel)
+  );
+}
+
 function strongFootage(c: { title: string; channel: string }): boolean {
-  if (
-    ANIME_CHANNEL_RE.test(c.channel) ||
-    (/(公式|official|oficial)/i.test(c.channel) && /アニメ|anime|动画|애니/i.test(c.channel))
-  )
-    return true;
+  if (officialAnimeChannel(c.channel)) return true;
   if (CREDITLESS_RE.test(c.title)) return true;
   if (/(オープニング|エンディング|tvアニメ|오프닝|엔딩|片头|片尾|片頭)/i.test(c.title)) return true;
   // Numbered the way fans and licensors label them, in any language: "Opening 2", "ED1", "Abertura 3".
@@ -479,7 +576,7 @@ function matchesContext(ctx: AnimeContext | null, title: string): boolean {
  * Latino", "en español", "cover") keeps the same footage, so it's fine here.
  */
 const ANIME_BAD_RE =
-  /\b(lyrics?|letras?|karaoke|subs?|subbed|subtitulad[oa]|subtitles|legendado|vietsub|engsub|romaji|color coded|kan rom|amv|mad|edit|edits|mashup|react|reaction|reaccion|piano|guitar|drum|instrumental|8d|nightcore|slowed|sped up|1 hour|10 hours|loop|extended|tiktok|shorts?|trailer|preview|teaser|pv|compilation|mix|playlist|reimagined|concept|what if|choice|but it|parody|parodia|fanmade|fan made|remix)\b/;
+  /\b(lyrics?|letras?|karaoke|subs?|subbed|subtitulad[oa]|subtitles|legendado|vietsub|engsub|romaji|color coded|kan rom|amv|mad|edit|edits|mashup|react|reaction|reaccion|piano|guitar|drum|instrumental|8d|nightcore|slowed|sped up|1 hour|10 hours|loop|extended|tiktok|shorts?|trailer|preview|teaser|pv|compilation|mix|playlist|reimagined|concept|what if|had an anime|custom|genshin|honkai|lego|minecraft|roblox|gacha|mmd|remake|recreation|recreated|stop motion|animatic|choice|but it|parody|parodia|fanmade|fan made|remix)\b/;
 const ANIME_BAD_JA_RE = /(歌詞|カラオケ|弾いてみた|叩いてみた|字幕|翻訳|가사|中字|中文字幕|MAD|手書き)/;
 const animeWordsOk = (key: SongKey, rawTitle: string) => {
   const bad = normText(rawTitle).match(ANIME_BAD_RE)?.[1];
@@ -488,7 +585,7 @@ const animeWordsOk = (key: SongKey, rawTitle: string) => {
 };
 
 function scoreAnime(key: SongKey, c: Candidate, ctx: AnimeContext | null = null): number {
-  const named = hasTitle(key, c.title);
+  const named = hasTitle(key, c.title) && namesSong(key, c);
   if (!named && !matchesContext(ctx, c.title)) return 0;
   const t = normText(c.title);
   if (!ANIME_FOOTAGE_RE.test(c.title) && !ANIME_FOOTAGE_RE.test(t)) return 0;
@@ -499,8 +596,12 @@ function scoreAnime(key: SongKey, c: Candidate, ctx: AnimeContext | null = null)
   if (d == null || d < 60 || d > (CREDITLESS_RE.test(c.title) ? 180 : 140)) return 0;
 
   let score = 50;
+  // Naming the song beats any other opening of the same show (Black Rover, not 消えない理由).
+  if (named) score += 35;
   if (CREDITLESS_RE.test(c.title)) score += 25;
-  if (c.verified || ANIME_CHANNEL_RE.test(c.channel)) score += 15;
+  // The licensor's or studio's own upload is the cleanest copy there is.
+  if (officialAnimeChannel(c.channel)) score += 30;
+  else if (c.verified) score += 10;
   if (d >= 84 && d <= 96) score += 8;
   if (/\b(4k|60fps|1080p?|hd)\b/.test(t)) score += 3;
   return score + viewsBonus(c.views, 4);
@@ -521,9 +622,22 @@ function looksLikeAnime(key: SongKey, list: { title: string; channel: string }[]
     if (credits(key, `${c.channel} ${c.title}`) || ANIME_CHANNEL_RE.test(c.channel)) credited += 1;
   }
   const strong = list.filter((c) => hasTitle(key, c.title) && strongFootage(c)).length;
-  // A dub or cover singer is never credited on the anime's uploads: plenty of
-  // numbered / licensor footage naming the song is evidence enough then.
-  return strong >= 1 && hits >= 2 && (credited >= 1 || strong >= 3);
+  // The anime's uploads must credit this artist: a same-named theme ("IRIS OUT"
+  // for Goo Goo Dolls' "Iris") is someone else's song. Only a dub or cover
+  // (whose singer is never credited there) gets by on plenty of footage.
+  const dub = /\b(latino|espanol|castellano|cover|fandub|dub|doblaje|version|tv size)\b/.test(key.orig);
+  if (!(strong >= 1 && hits >= 2 && (credited >= 1 || (dub && strong >= 3)))) return false;
+  // Fans cut any song into "Opening" edits (Soda Stereo over Hunter x Hunter): the tie to
+  // an anime must come from someone who would know.
+  return list.some((c) => {
+    if (!hasTitle(key, c.title) || !namesSong(key, c) || !animeWordsOk(key, c.title)) return false;
+    // A licensor, studio or the anime's own official channel posted it.
+    if (officialAnimeChannel(c.channel)) return true;
+    // The artist (or their label) says so in their own upload.
+    if (credits(key, c.channel) && (ANIME_THEME_RE.test(c.title) || ANIME_FOOTAGE_RE.test(c.title))) return true;
+    // A Japanese / Korean / Chinese song credited on numbered or creditless footage.
+    return key.native && credits(key, `${c.channel} ${c.title}`) && strongFootage(c);
+  });
 }
 
 /* ───────────────────────── moment selection ───────────────────────── */
@@ -690,9 +804,10 @@ export function pickMoment(
 
 /* ───────────────────────── persistence ───────────────────────── */
 
-const STORE_KEY = 'quartz.canvas-picks.v3';
+// v4: stricter anime detection and verified official videos; older picks are looked up again.
+const STORE_KEY = 'quartz.canvas-picks.v5';
 const HIT_TTL = 30 * 24 * 3600_000;
-const MISS_TTL = 3 * 24 * 3600_000;
+const MISS_TTL = 24 * 3600_000;
 const STORE_MAX = 600;
 type Stored = { pick: CanvasPick | null; at: number };
 let store: Map<string, Stored> | null = null;
@@ -731,26 +846,33 @@ const inflight = new Map<string, Promise<CanvasPick | null>>();
 /** Playable stream URLs, shared with the player so a pick's stream is resolved once. */
 const streams = new Map<string, { at: number; p: Promise<string | null> }>();
 const STREAM_TTL = 3 * 3600_000;
-export function streamFor(videoId: string): Promise<string | null> {
-  const hit = streams.get(videoId);
+export function streamFor(videoId: string, height = canvasHeight()): Promise<string | null> {
+  const key = `${videoId}@${height}`;
+  const hit = streams.get(key);
   if (hit && Date.now() - hit.at < STREAM_TTL) return hit.p;
-  // 1080p: the Canvas crops a wide video to the full height of the screen, 720p looks soft.
-  const p = YouTubeModule.resolveVideo(videoId, 1080)
+  // The quality chosen in Ajustes: 1080p crops sharpest, 480p arrives fastest.
+  const p = YouTubeModule.resolveVideo(videoId, height)
     .then((v) => v.url)
     .catch(() => {
-      streams.delete(videoId);
+      streams.delete(key);
       return null;
     });
-  streams.set(videoId, { at: Date.now(), p });
+  streams.set(key, { at: Date.now(), p });
   return p;
 }
 const prefetchStream = (videoId: string) => void streamFor(videoId);
 
 /** Look a song's Canvas up ahead of time (current and next in the queue), so it starts at once. */
-export function prefetchCanvas(track: Track | undefined) {
+export function prefetchCanvas(track: Track | undefined, { cut = false }: { cut?: boolean } = {}) {
   if (!track) return;
   pickCanvas(track, { anime: true })
-    .then((p) => (p ? streamFor(p.videoId) : null))
+    .then((p) => {
+      if (!p) return;
+      if (!cut) return void streamFor(p.videoId);
+      // Cut its window to disk too: when the song comes, the Canvas plays from a local file.
+      const chosen = useMedia.getState().canvasMoments?.[track.id];
+      warmClip(p.videoId, canvasStart(chosen ?? p.start, p.duration));
+    })
     .catch(() => {});
 }
 
@@ -803,7 +925,7 @@ function within<T>(p: Promise<T>, fallback: T, ms = 4500): Promise<T> {
 /** undefined: the lookup could not run (offline); null: nothing qualifies. */
 async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<CanvasPick | null | undefined> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  const timer = setTimeout(() => ctrl.abort(), 25_000);
   // YouTube reads "-seven-" as "exclude seven": search words only.
   const words = (s: string) =>
     s
@@ -815,14 +937,23 @@ async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<
   try {
     // All three at once: the anime query costs a request but saves a round trip.
     // All at once, each with its own deadline: a slow one is dropped, not waited for.
-    const [ytm, web, animeWeb, animeOnly, songs] = await Promise.all([
-      within(ytMusicSearch(`${artist} ${title}`, 'videos', ctrl.signal), null),
-      within(ytWebSearch(`${artist} ${title}`, ctrl.signal), []),
-      allowAnime ? within(ytWebSearch(`${title} ${artist} opening ending`, ctrl.signal), []) : Promise.resolve([]),
+    // Generous deadlines: a search dropped for being slow would read as "no Canvas".
+    const T = 9000;
+    const [ytm, webRaw, animeWeb, animeOnly, songs] = await Promise.all([
+      within(ytMusicSearch(`${artist} ${title}`, 'videos', ctrl.signal), null, T),
+      within(ytWebSearch(`${artist} ${title}`, ctrl.signal), null, T),
+      allowAnime
+        ? within(ytWebSearch(`${title} ${artist} opening ending`, ctrl.signal), [], T).then((r) => r ?? [])
+        : Promise.resolve([]),
       // Without the singer: dubbed / fandub versions never carry the anime's credits.
-      allowAnime ? within(ytWebSearch(`${title} anime opening`, ctrl.signal), []) : Promise.resolve([]),
-      within(ytMusicSearch(`${artist} ${title}`, 'songs', ctrl.signal), null),
+      allowAnime
+        ? within(ytWebSearch(`${title} anime opening`, ctrl.signal), [], T).then((r) => r ?? [])
+        : Promise.resolve([]),
+      within(ytMusicSearch(`${artist} ${title}`, 'songs', ctrl.signal), null, T),
     ]);
+    // Either main search missing: not enough to say this song has no Canvas (try again later).
+    const searchesOk = !!ytm && !!webRaw;
+    const web = webRaw ?? [];
     if (!ytm && !web.length) return undefined;
 
     // The same song under its own-script title (a Japanese / Korean release
@@ -834,8 +965,12 @@ async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<
       const script = (s.title.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,}/g) ?? []).sort(
         (x, y) => y.length - x.length,
       )[0];
-      const alias = tight(normText(script ?? normTitle(s.title)));
+      // Only a title in its own script is the same song: another Latin title of the same
+      // length is just another song by the artist ("morena" is not "borondo").
+      if (!script) continue;
+      const alias = tight(normText(script));
       if (alias && alias !== key.titleTight && !key.aliases.includes(alias)) key.aliases.push(alias);
+      key.native = true;
     }
 
     const byId = new Map<string, Candidate>();
@@ -858,7 +993,7 @@ async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<
         });
       }
     }
-    for (const v of web) add({ ...v });
+    for (const v of web) add({ ...v, web: true });
 
     const everything = [...byId.values(), ...animeWeb, ...animeOnly];
     const animeHits = allowAnime && looksLikeAnime(key, everything) ? everything : [];
@@ -875,17 +1010,54 @@ async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<
     }
     if (!pick || bestAnime < 60) {
       pick = null;
-      let best = 0;
-      for (const c of byId.values()) {
-        const s = scoreOfficial(key, c);
-        if (s > best) {
-          best = s;
-          pick = { c, kind: 'official' };
+      // Best first; a winner known only from YouTube Music is checked against its real
+      // title and uploader before it counts (up to three tries).
+      // Every finalist is checked against its real title and uploader: search results
+      // dress up "Artist - Topic" stills and fan uploads as the artist's own.
+      let unchecked = 0;
+      const confirm = async (live: boolean) => {
+        const ranked = [...byId.values()]
+          .map((c) => ({ c, s: scoreOfficial(key, c, live) }))
+          .filter((x) => x.s >= 60)
+          .sort((a, b) => b.s - a.s)
+          .slice(0, 6);
+        const real = await Promise.all(
+          ranked.map(({ c }) =>
+            within(oembed(c.videoId, ctrl.signal), null, 6000).then(
+              (r) => r ?? within(oembed(c.videoId, ctrl.signal), null, 6000),
+            ),
+          ),
+        );
+        for (let i = 0; i < ranked.length; i++) {
+          const r = real[i];
+          if (!r) {
+            // Unreachable for now. A web result titled as an official video or visualizer
+            // already shows its uploader, and "Topic" stills never carry those words.
+            const t = normText(ranked[i].c.title);
+            if (ranked[i].c.web && (VIDEO_RE.test(t) || VISUALIZER_RE.test(t))) return ranked[i].c;
+            unchecked += 1;
+            continue;
+          }
+          // The uploader is the truth; the title may come back translated ("Zankyosanka"):
+          // then the one shown in search, with the real channel, has to stand.
+          const c = ranked[i].c;
+          const seen: Candidate = {
+            ...c,
+            title: hasTitle(key, r.title) ? r.title : c.title,
+            channel: r.author,
+            checked: true,
+          };
+          if (scoreOfficial(key, seen, live) >= 60) return c;
         }
-      }
-      if (best < 60) pick = null;
+        return null;
+      };
+      const studio = await confirm(false);
+      const found = studio ?? (await confirm(true));
+      if (found) pick = { c: found, kind: 'official' };
+      // Couldn't confirm some finalists (network): ask again later instead of "no Canvas".
+      else if (unchecked) return undefined;
     }
-    if (!pick) return null;
+    if (!pick) return searchesOk ? null : undefined;
 
     // Start resolving the stream now; the moment is worked out meanwhile.
     prefetchStream(pick.c.videoId);

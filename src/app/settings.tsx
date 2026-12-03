@@ -12,10 +12,11 @@ import { Txt } from '@/components/ui/Txt';
 import { useDiscordStatus, type DiscordStatus } from '@/integrations/discord';
 import { scanLibrary } from '@/library/scanner';
 import { useLibrary } from '@/store/library';
-import { PALETTES, useSettings, type PaletteId, type YtDownloadQuality } from '@/store/settings';
+import { PALETTES, useSettings, type PaletteId, type YtDownloadQuality, type CanvasQuality } from '@/store/settings';
 import { AppUpdateModule } from '../../modules/app-update';
 import { useUI } from '@/store/ui';
-import { ACCENTS, colors, glassEdge, glassOn, radius, saveGlass, useAccent } from '@/theme';
+import { CANVAS_QUALITY } from '@/media/canvasClips';
+import { ACCENTS, appStyle, colors, glassEdge, radius, saveStyle, useAccent, type AppStyle } from '@/theme';
 import { MODES } from '@/lib/modes';
 import { QuartzStems } from '../../modules/quartz-stems';
 import { downloadStemsModel, loadStemsModel, stemsReason, useStems } from '@/audio/stems';
@@ -30,14 +31,22 @@ const DISCORD_STATUS: Record<DiscordStatus, string> = {
   error: 'Discord rechazó la actualización',
 };
 
-function confirmGlass(on: boolean) {
+const STYLES: { value: AppStyle; label: string; detail: string }[] = [
+  { value: 'mise', label: 'Mise', detail: 'Toda la app como el reproductor: una sala oscura con lo que suena proyectado detrás, títulos de cine y fundidos entre pantallas.' },
+  { value: 'glass', label: 'Liquid Glass', detail: 'Paneles de vidrio translúcido sobre los colores de lo que suena.' },
+  { value: 'classic', label: 'Clásico', detail: 'Superficies oscuras y sólidas, sin efectos.' },
+];
+
+function confirmStyle(style: AppStyle) {
+  if (style === appStyle) return;
+  const name = STYLES.find((x) => x.value === style)?.label ?? style;
   useUI.getState().askConfirm({
-    title: on ? 'Activar Liquid Glass' : 'Quitar Liquid Glass',
-    message: 'Quartz se reiniciará para aplicar el tema. La música se detendrá un momento.',
+    title: `Cambiar al estilo ${name}`,
+    message: 'Quartz se reiniciará para aplicar el estilo. La música se detendrá un momento.',
     confirmLabel: 'Reiniciar',
     icon: 'shimmer',
     onConfirm: () => {
-      saveGlass(on);
+      saveStyle(style);
       AppUpdateModule?.restart();
     },
   });
@@ -67,8 +76,8 @@ function SmartTransitions() {
   return (
     <>
       <Toggle
-        label="Transiciones inteligentes (beta)"
-        detail="Entre canciones de tu teléfono: separa voz, batería, bajo y resto para que las voces no choquen, el bajo cambie en el compás y la batería entre a tempo. Se calcula en el teléfono, sin internet."
+        label="Mezcla con IA · BETA"
+        detail="Experimental, puede tener errores y gasta bastante batería y memoria. Entre canciones de tu teléfono separa voz, batería, bajo y resto para mezclarlas como un DJ. Si la activas, sustituye al fundido."
         value={s.smartTransitions}
         onChange={onToggle}
       />
@@ -289,12 +298,27 @@ export default function Settings() {
             </View>
             <HuePicker value={s.accent} onChange={(hex) => s.set({ accent: hex })} />
           </View>
-          <Toggle
-            label="Liquid Glass"
-            detail="Toda la app con paneles de vidrio translúcido sobre los colores de lo que suena. Al cambiarlo, Quartz se reinicia."
-            value={glassOn}
-            onChange={confirmGlass}
-          />
+          <View style={[styles.row, { flexDirection: 'column', alignItems: 'stretch', gap: 8 }]}>
+            <Txt variant="bodyStrong">Estilo</Txt>
+            <View style={styles.segment} accessibilityRole="radiogroup">
+              {STYLES.map((o) => (
+                <Pressable
+                  key={o.value}
+                  onPress={() => confirmStyle(o.value)}
+                  style={[styles.segItem, appStyle === o.value && { backgroundColor: colors.accentSoft }]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: appStyle === o.value }}
+                >
+                  <Txt variant="caption" style={appStyle === o.value && { color: colors.accent }}>
+                    {o.label}
+                  </Txt>
+                </Pressable>
+              ))}
+            </View>
+            <Txt variant="caption">
+              {STYLES.find((x) => x.value === appStyle)?.detail} Al cambiarlo, Quartz se reinicia.
+            </Txt>
+          </View>
           <Toggle
             label="AmbientShare"
             detail="El reproductor toma los colores de la portada y los muestra como un fondo translúcido en movimiento."
@@ -312,14 +336,14 @@ export default function Settings() {
             onChange={(v) => s.set({ coverShape: v })}
           />
           <Toggle
-            label="Listas en el inicio"
-            detail="El carrusel de tus listas en la Biblioteca local."
+            label="Listas en Biblioteca"
+            detail="El carrusel de tus listas en Biblioteca."
             value={s.homePlaylists}
             onChange={(v) => s.set({ homePlaylists: v })}
           />
           <Toggle
             label="Escuchado recientemente"
-            detail="La fila de canciones recientes en el inicio."
+            detail="La fila de canciones recientes en Inicio."
             value={s.homeRecent}
             onChange={(v) => s.set({ homeRecent: v })}
           />
@@ -362,6 +386,31 @@ export default function Settings() {
             detail="Solo mientras un visualizador está a la vista."
             value={s.keepAwake}
             onChange={(v) => s.set({ keepAwake: v })}
+          />
+        </Section>
+
+        <Section title="FUNDIDOS">
+          <Segment<number>
+            label="Fundido entre canciones"
+            options={[
+              { value: 0, label: 'No' },
+              { value: 2, label: '2 s' },
+              { value: 4, label: '4 s' },
+              { value: 8, label: '8 s' },
+            ]}
+            value={s.fadeSeconds ?? 0}
+            onChange={(v) => s.set({ fadeSeconds: v })}
+          />
+          <View style={styles.dlQualityInfo}>
+            <Txt variant="caption" style={{ color: colors.textDim }}>
+              El final de cada canción baja suavemente y la siguiente entra subiendo. No gasta batería extra.
+            </Txt>
+          </View>
+          <Toggle
+            label="Fundido al pausar y reanudar"
+            detail="Pausa y Play bajan y suben el volumen en un instante en vez de cortar."
+            value={s.fadeOnPause ?? false}
+            onChange={(v) => s.set({ fadeOnPause: v })}
           />
           <SmartTransitions />
         </Section>
@@ -445,6 +494,21 @@ export default function Settings() {
             value={s.motionArt}
             onChange={(v) => s.set({ motionArt: v })}
           />
+          <Segment<CanvasQuality>
+            label="Calidad del Canvas"
+            options={(Object.keys(CANVAS_QUALITY) as CanvasQuality[]).map((q) => ({
+              value: q,
+              label: CANVAS_QUALITY[q].label,
+            }))}
+            value={s.canvasQuality ?? 'balanced'}
+            onChange={(q) => s.set({ canvasQuality: q })}
+          />
+          <View style={styles.dlQualityInfo}>
+            <Txt variant="caption" style={{ color: colors.textDim }}>
+              {CANVAS_QUALITY[s.canvasQuality ?? 'balanced'].detail}. Cada Canvas se guarda en el teléfono tras verlo
+              una vez, y el de la siguiente canción se prepara antes de que suene.
+            </Txt>
+          </View>
         </Section>
 
         <Section title="DISCORD">
@@ -588,6 +652,12 @@ export default function Settings() {
               sin conexión.
             </Txt>
           </View>
+          <Toggle
+            label="Descargar con Canvas"
+            detail="Guarda también el Canvas de cada canción que descargues, para verlo sin conexión. Ocupa unos pocos MB por canción."
+            value={s.canvasWithDownloads ?? false}
+            onChange={(v) => s.set({ canvasWithDownloads: v })}
+          />
         </Section>
 
         <Section title="BIBLIOTECA">

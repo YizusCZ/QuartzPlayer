@@ -1,6 +1,11 @@
 package expo.modules.quartzyoutube
 
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
+import android.util.Log
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -87,6 +92,8 @@ class YouTubeModule : Module() {
   }
   // With the app in the background, background priority made the next song take many seconds to resolve.
   private val workers = pool(2, "quartz-youtube", android.os.Process.THREAD_PRIORITY_DEFAULT)
+  // The song you pressed play on: its own threads, never queued behind Canvas videos and clips.
+  private val audioWorkers = pool(2, "quartz-youtube-audio", android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
   private val saveWorkers = pool(2, "quartz-youtube-save", android.os.Process.THREAD_PRIORITY_BACKGROUND)
   private val inflight = ConcurrentHashMap<String, CompletableFuture<StreamInfo>>()
   private val cache = object : LinkedHashMap<String, Pair<Long, StreamInfo>>(32, 0.75f, true) {
@@ -94,7 +101,7 @@ class YouTubeModule : Module() {
   }
   private val cacheTtl = 4 * 3600_000L
 
-  private fun streamInfo(id: String, saving: Boolean = false): StreamInfo {
+  private fun streamInfo(id: String, saving: Boolean = false, audio: Boolean = false): StreamInfo {
     synchronized(cache) {
       cache[id]?.let { (at, info) -> if (System.currentTimeMillis() - at < cacheTtl) return info }
     }
@@ -102,7 +109,7 @@ class YouTubeModule : Module() {
       CompletableFuture.supplyAsync({
         ensureInit()
         StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$id")
-      }, if (saving) saveWorkers else workers)
+      }, if (saving) saveWorkers else if (audio) audioWorkers else workers)
     }
     try {
       val info = try {
@@ -369,8 +376,10 @@ class YouTubeModule : Module() {
     /** Audio stream for a video id. URLs expire after a few hours. */
     AsyncFunction("resolve") Coroutine { id: String ->
       withContext(Dispatchers.IO) {
-        val info = streamInfo(id)
+        val t0 = System.currentTimeMillis()
+        val info = streamInfo(id, audio = true)
         val audio = pickAudio(info.audioStreams) ?: throw IllegalStateException("Sin audio disponible")
+        Log.i("QuartzYouTube", "resolve $id in ${System.currentTimeMillis() - t0} ms")
         buildStreamResult(info, audio)
       }
     }
@@ -416,6 +425,95 @@ class YouTubeModule : Module() {
           "height" to video.height.toDouble(),
           "duration" to info.duration.toDouble(),
         )
+      }
+    }
+
+    /**
+     * Saves only the Canvas window of a video: `length` seconds from the key
+     * frame at or before `start`, copied sample by sample (no re-encoding) into
+     * a small file at `dest`. MediaExtractor reads the stream with range
+     * requests, so roughly just those seconds are downloaded.
+     */
+    AsyncFunction("extractClip") Coroutine { id: String, start: Double, length: Double, maxHeight: Int, dest: String ->
+      withContext(Dispatchers.IO) {
+        val info = streamInfo(id)
+        // Only H.264 in MP4: the muxer writes it everywhere and every phone decodes it in hardware.
+        val video = info.videoOnlyStreams
+          .filter {
+            it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+              (it.codec ?: "").lowercase().startsWith("avc") && it.height in 1..maxHeight.coerceIn(360, 1080)
+          }
+          .maxWithOrNull(compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { if (it.fps in 1..30) 1 else 0 }.thenBy { it.height })
+          ?: throw IllegalStateException(
+            "Sin vídeo H.264 para el Canvas: " + info.videoOnlyStreams.joinToString { "${it.codec}/${it.height}/${it.deliveryMethod}" },
+          )
+        val out = File(Uri.parse(dest).path ?: dest)
+        out.parentFile?.mkdirs()
+        val tmp = File(out.parentFile, out.name + ".part")
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+          extractor.setDataSource(video.content, mapOf("User-Agent" to OkDownloader.USER_AGENT))
+          val track = (0 until extractor.trackCount).firstOrNull {
+            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+          } ?: throw IllegalStateException("El vídeo no tiene pista de imagen")
+          extractor.selectTrack(track)
+          val format = extractor.getTrackFormat(track)
+          val mux = MediaMuxer(tmp.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+          muxer = mux
+          val outTrack = mux.addTrack(format)
+          mux.start()
+          extractor.seekTo((start * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+          val cap = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) else 0
+          val buffer = ByteBuffer.allocate(maxOf(cap, 2 * 1024 * 1024))
+          val meta = MediaCodec.BufferInfo()
+          val limit = (length * 1_000_000).toLong()
+          var first = -1L
+          var last = 0L
+          var frames = 0
+          while (true) {
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            val t = extractor.sampleTime
+            if (first < 0) first = t
+            val at = t - first
+            if (at > limit) break
+            val key = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+            meta.set(0, size, at, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            mux.writeSampleData(outTrack, buffer, meta)
+            last = at
+            frames++
+            extractor.advance()
+          }
+          mux.stop()
+          if (frames < 10) throw IllegalStateException("Clip vacío")
+          if (out.exists()) out.delete()
+          if (!tmp.renameTo(out)) throw IOException("No se pudo guardar el clip")
+          Log.i("QuartzCanvas", "clip $id ${video.height}p ${frames} frames ${out.length() / 1024} KB")
+          mapOf(
+            "uri" to Uri.fromFile(out).toString(),
+            "start" to first / 1_000_000.0,
+            "duration" to last / 1_000_000.0,
+            "height" to video.height.toDouble(),
+          )
+        } catch (e: Exception) {
+          Log.w("QuartzCanvas", "extractClip $id @$start failed", e)
+          tmp.delete()
+          throw e
+        } finally {
+          runCatching { muxer?.release() }
+          extractor.release()
+        }
+      }
+    }
+
+    /** Keeps a clip folder under `maxFiles`, dropping the least recently used. */
+    AsyncFunction("pruneClips") Coroutine { dir: String, maxFiles: Int ->
+      withContext(Dispatchers.IO) {
+        val files = File(Uri.parse(dir).path ?: dir).listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+          ?.sortedByDescending { it.lastModified() } ?: emptyList()
+        files.drop(maxFiles).forEach { it.delete() }
+        maxOf(0, files.size - maxFiles)
       }
     }
 

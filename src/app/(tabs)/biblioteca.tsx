@@ -17,7 +17,7 @@ import { importFiles, scanLibrary } from '@/library/scanner';
 import { groupTracks, totalDuration, type Group } from '@/library/selectors';
 import type { Track } from '@/library/types';
 import { DownloadsButton } from '@/components/DownloadsSheet';
-import { MiniPlayer, MINI_PLAYER_HEIGHT } from '@/components/MiniPlayer';
+import { BottomDock, useDockInset } from '@/components/TabBar';
 import { HelpButton, TourTarget, useTourRef, useTourScroll } from '@/components/tour/Tour';
 import { Artwork } from '@/components/ui/Artwork';
 import { PlaylistCover } from '@/components/cassette/PlaylistCover';
@@ -29,28 +29,55 @@ import { useLibrary } from '@/store/library';
 import { useScan } from '@/store/scan';
 import { useUI } from '@/store/ui';
 import { useSettings } from '@/store/settings';
-import { tap } from '@/lib/haptics';
 import { openUnifiedArtist } from '@/lib/unifiedCatalog';
 import { useAlbumMotion, useArtistMedia } from '@/media/motion';
 import { useDedications } from '@/store/dedications';
-import { YouTubeHome } from '@/youtube/YouTubeHome';
 import { colors, fonts, radius, useAccent, withAlpha } from '@/theme';
 
-const LOGO = require('../../assets/images/logo-mark.png');
+const LOGO = require('../../../assets/images/logo-mark.png');
 
-export default function Home() {
+type LibraryGroups = {
+  hours: number;
+  albums: number;
+  artists: number;
+  genres: number;
+  folders: number;
+  recentAlbums: Group[];
+  featuredArtists: Group[];
+  recentlyAdded: Track[];
+};
+let groupsKept: { of: Record<string, Track>; value: LibraryGroups } | null = null;
+
+function libraryGroups(of: Record<string, Track>, tracks: Track[]): LibraryGroups {
+  if (groupsKept?.of === of) return groupsKept.value;
+  const albums = groupTracks(tracks, 'albums');
+  const artistList = groupTracks(tracks, 'artists');
+  const newest = (g: { tracks: Track[] }) => g.tracks.reduce((m, t) => Math.max(m, t.addedAt), 0);
+  const value = {
+    hours: totalDuration(tracks) / 3600,
+    albums: albums.length,
+    artists: artistList.length,
+    genres: groupTracks(tracks, 'genres').length,
+    folders: groupTracks(tracks, 'folders').length,
+    recentAlbums: [...albums].sort((a, b) => newest(b) - newest(a)).slice(0, 12),
+    featuredArtists: [...artistList].sort((a, b) => b.tracks.length - a.tracks.length).slice(0, 12),
+    recentlyAdded: [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 16),
+  };
+  groupsKept = { of, value };
+  return value;
+}
+
+/** Biblioteca: the music on your phone, by album, artist, list and folder. */
+export default function Biblioteca() {
   useAccent();
   const insets = useSafeAreaInsets();
+  const dockInset = useDockInset();
   const { width } = useWindowDimensions();
   const tracksMap = useLibrary((s) => s.tracks);
   const remote = useLibrary((s) => s.remote);
   const favorites = useLibrary((s) => s.favorites);
-  const plays = useLibrary((s) => s.plays);
   const playlists = useLibrary((s) => s.playlists);
-  const tab = useSettings((s) => s.homeTab);
   const homePlaylists = useSettings((s) => s.homePlaylists);
-  const homeRecent = useSettings((s) => s.homeRecent);
-  const tabsRef = useTourRef('home.tabs');
   const tourScroll = useTourScroll();
   const libraryRef = useTourRef('home.library');
   const scan = useScan();
@@ -59,30 +86,10 @@ export default function Home() {
 
   const tracks = useMemo(() => Object.values(tracksMap), [tracksMap]);
   // Grouping the whole library is the expensive part: only when the songs change, not on every play.
-  const groups = useMemo(() => {
-    const albums = groupTracks(tracks, 'albums');
-    const artistList = groupTracks(tracks, 'artists');
-    const newest = (g: { tracks: Track[] }) => g.tracks.reduce((m, t) => Math.max(m, t.addedAt), 0);
-    return {
-      hours: totalDuration(tracks) / 3600,
-      albums: albums.length,
-      artists: artistList.length,
-      genres: groupTracks(tracks, 'genres').length,
-      folders: groupTracks(tracks, 'folders').length,
-      recentAlbums: [...albums].sort((a, b) => newest(b) - newest(a)).slice(0, 12),
-      featuredArtists: [...artistList].sort((a, b) => b.tracks.length - a.tracks.length).slice(0, 12),
-    };
-  }, [tracks]);
-  const recent = useMemo(
-    () =>
-      // Both libraries: your files and the YouTube songs you played.
-      [...tracks, ...Object.values(remote)]
-        .filter((t) => plays[t.id])
-        .sort((a, b) => plays[b.id].last - plays[a.id].last)
-        .slice(0, 12),
-    [tracks, remote, plays],
-  );
-  const data = { ...groups, recent };
+  // Grouping the whole library is the expensive part: once per change of the songs,
+  // and kept across visits (the tab bar remounts this screen).
+  const groups = useMemo(() => libraryGroups(tracksMap, tracks), [tracksMap, tracks]);
+  const data = groups;
 
   const onImport = async () => {
     const n = await importFiles();
@@ -108,103 +115,20 @@ export default function Home() {
     { icon: 'folder-music', label: 'Carpetas', count: data.folders, href: '/groups/folders' },
   ];
 
-  const recentShelf = data.recent.length ? (
-    <>
-      <SectionHead
-        title="Escuchado recientemente"
-        action="Ver todo"
-        onAction={() => router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })}
-      />
-      <FlatList
-        horizontal
-        data={data.recent}
-        keyExtractor={(t) => t.id}
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.carousel}
-        renderItem={({ item, index }) => (
-          <RecentCard
-            track={item}
-            onPress={() =>
-              Player.playTracks(
-                data.recent.map((t) => t.id),
-                index,
-              )
-            }
-          />
-        )}
-      />
-    </>
-  ) : null;
   const headerBar = (
     <View style={styles.header}>
-      <Image source={LOGO} style={styles.logo} tintColor={colors.accent} contentFit="contain" />
-      {/* One line that shrinks to fit: the download button comes and goes beside it. */}
-      <Txt style={styles.wordmark} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-        QUARTZ
+      <Txt variant="display" style={{ flex: 1 }} numberOfLines={1}>
+        Biblioteca
       </Txt>
       <View style={styles.headerIcons}>
-        {/* Unified search always pinned at the top across Biblioteca local & YouTube Music. */}
-        <TourTarget id="home.search">
-          <IconButton
-            icon="magnify"
-            label="Buscar"
-            onPress={() => router.push({ pathname: '/search', params: { scope: tab } })}
-          />
-        </TourTarget>
         <DownloadsButton />
-        <IconButton icon="account-group-outline" label="Salas" onPress={() => router.push('/jam')} />
-        <HelpButton tour={tab === 'local' ? 'home' : 'youtube'} />
+        <HelpButton tour="home" />
         <TourTarget id="home.settings">
           <IconButton icon="cog-outline" label="Ajustes" onPress={() => router.push('/settings')} />
         </TourTarget>
       </View>
     </View>
   );
-  const tabsBar = (
-    <View ref={tabsRef} collapsable={false} style={styles.tabs} accessibilityRole="tablist">
-      {(
-        [
-          ['local', 'Biblioteca local', 'folder-music-outline'],
-          ['youtube', 'YouTube Music', 'youtube'],
-        ] as const
-      ).map(([id, label, icon]) => {
-        const on = tab === id;
-        return (
-          <Pressable
-            key={id}
-            onPress={() => {
-              tap('select');
-              useSettings.getState().set({ homeTab: id });
-            }}
-            style={[styles.tab, on && { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-          >
-            <Icon name={icon} size={18} color={on ? colors.accent : colors.textDim} />
-            <Txt variant="bodyStrong" style={[{ fontSize: 14 }, on && { color: colors.accent }]}>
-              {label}
-            </Txt>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-
-  if (tab === 'youtube') {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top + 6 }}>
-        <View style={{ width: maxW, alignSelf: 'center' }}>
-          {headerBar}
-          {tabsBar}
-        </View>
-        <YouTubeHome
-          embedded
-          listHeader={recentShelf && homeRecent ? <View style={{ paddingBottom: 4 }}>{recentShelf}</View> : null}
-        />
-        <MiniPlayer />
-      </View>
-    );
-  }
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -212,79 +136,42 @@ export default function Home() {
         {...tourScroll}
         contentContainerStyle={{
           paddingTop: insets.top + 6,
-          paddingBottom: insets.bottom + MINI_PLAYER_HEIGHT + 40,
+          paddingBottom: dockInset,
           alignItems: 'center',
         }}
         showsVerticalScrollIndicator={false}
       >
         <View style={{ width: maxW }}>
           {headerBar}
-          {tabsBar}
 
           {tracks.length ? (
             <>
-              {/* ── quick filters ── */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-                <Chip icon="shuffle-variant" label="Aleatorio" onPress={shuffleAll} strong />
-                <Chip icon="download-circle-outline" label="Música libre" onPress={() => router.push('/discover')} />
-                <Chip
-                  icon="heart"
-                  label={`Favoritas · ${Object.keys(favorites).length}`}
-                  onPress={() =>
-                    router.push({ pathname: '/songs', params: { filter: 'favorites', title: 'Favoritas' } })
-                  }
-                />
-                <Chip
-                  icon="email-heart-outline"
-                  label={dedicationsCount > 0 ? `Dedicatorias · ${dedicationsCount}` : 'Dedicatorias'}
-                  onPress={() => router.push('/dedications')}
-                />
-                <Chip
-                  icon="history"
-                  label="Recientes"
-                  onPress={() => router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })}
-                />
-                <Chip
-                  icon="fire"
-                  label="Más escuchadas"
-                  onPress={() =>
-                    router.push({ pathname: '/songs', params: { filter: 'top', title: 'Más escuchadas' } })
-                  }
-                />
-              </ScrollView>
-
-              {/* ── albums carousel ── */}
-              <SectionHead title="Álbumes" action="Ver todos" onAction={() => router.push('/groups/albums')} />
+              {/* ── recently added ── */}
+              <SectionHead
+                title="Agregadas recientemente"
+                action="Ver todas"
+                onAction={() =>
+                  router.push({ pathname: '/songs', params: { filter: 'added', title: 'Agregadas recientemente' } })
+                }
+              />
               <FlatList
                 horizontal
-                data={data.recentAlbums}
-                keyExtractor={(g) => g.key}
+                data={data.recentlyAdded}
+                keyExtractor={(t) => t.id}
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.carousel}
-                renderItem={({ item }) => <HomeAlbumCard item={item} />}
-              />
-
-              {/* ── artists carousel ── */}
-              {data.featuredArtists.length > 0 ? (
-                <>
-                  <SectionHead title="Artistas" action="Ver todos" onAction={() => router.push('/groups/artists')} />
-                  <FlatList
-                    horizontal
-                    data={data.featuredArtists}
-                    keyExtractor={(g) => g.key}
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.carousel}
-                    renderItem={({ item }) => (
-                      <HomeArtistCard
-                        name={item.title}
-                        subtitle={`${item.tracks.length} ${item.tracks.length === 1 ? 'canción' : 'canciones'}`}
-                        fallbackArtwork={item.artwork}
-                        onPress={() => openUnifiedArtist(item.title)}
-                      />
-                    )}
+                renderItem={({ item, index }) => (
+                  <RecentCard
+                    track={item}
+                    onPress={() =>
+                      Player.playTracks(
+                        data.recentlyAdded.map((t) => t.id),
+                        index,
+                      )
+                    }
                   />
-                </>
-              ) : null}
+                )}
+              />
 
               {homePlaylists ? (
                 <TourTarget id="home.playlists">
@@ -361,7 +248,68 @@ export default function Home() {
                 </TourTarget>
               ) : null}
 
-              {homeRecent && recentShelf ? <TourTarget id="home.recent">{recentShelf}</TourTarget> : null}
+              {/* ── albums carousel ── */}
+              <SectionHead title="Álbumes" action="Ver todos" onAction={() => router.push('/groups/albums')} />
+              <FlatList
+                horizontal
+                data={data.recentAlbums}
+                keyExtractor={(g) => g.key}
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.carousel}
+                renderItem={({ item }) => <HomeAlbumCard item={item} />}
+              />
+
+              {/* ── artists carousel ── */}
+              {data.featuredArtists.length > 0 ? (
+                <>
+                  <SectionHead title="Artistas" action="Ver todos" onAction={() => router.push('/groups/artists')} />
+                  <FlatList
+                    horizontal
+                    data={data.featuredArtists}
+                    keyExtractor={(g) => g.key}
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.carousel}
+                    renderItem={({ item }) => (
+                      <HomeArtistCard
+                        name={item.title}
+                        subtitle={`${item.tracks.length} ${item.tracks.length === 1 ? 'canción' : 'canciones'}`}
+                        fallbackArtwork={item.artwork}
+                        onPress={() => openUnifiedArtist(item.title)}
+                      />
+                    )}
+                  />
+                </>
+              ) : null}
+
+              {/* ── quick filters ── */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+                <Chip icon="shuffle-variant" label="Aleatorio" onPress={shuffleAll} strong />
+                <Chip icon="download-circle-outline" label="Música libre" onPress={() => router.push('/discover')} />
+                <Chip
+                  icon="heart"
+                  label={`Favoritas · ${Object.keys(favorites).length}`}
+                  onPress={() =>
+                    router.push({ pathname: '/songs', params: { filter: 'favorites', title: 'Favoritas' } })
+                  }
+                />
+                <Chip
+                  icon="email-heart-outline"
+                  label={dedicationsCount > 0 ? `Dedicatorias · ${dedicationsCount}` : 'Dedicatorias'}
+                  onPress={() => router.push('/dedications')}
+                />
+                <Chip
+                  icon="history"
+                  label="Recientes"
+                  onPress={() => router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })}
+                />
+                <Chip
+                  icon="fire"
+                  label="Más escuchadas"
+                  onPress={() =>
+                    router.push({ pathname: '/songs', params: { filter: 'top', title: 'Más escuchadas' } })
+                  }
+                />
+              </ScrollView>
 
               {/* ── library ── */}
               <SectionHead title="Biblioteca" />
@@ -416,7 +364,7 @@ export default function Home() {
           )}
         </View>
       </ScrollView>
-      <MiniPlayer />
+      <BottomDock current="library" />
     </View>
   );
 }
@@ -505,7 +453,7 @@ function HomeArtistCard({
   );
 }
 
-function RecentCard({ track, onPress }: { track: Track; onPress: () => void }) {
+export function RecentCard({ track, onPress }: { track: Track; onPress: () => void }) {
   return (
     <Pressable style={{ width: 112 }} onPress={onPress} accessibilityRole="button" accessibilityLabel={track.title}>
       <Artwork uri={track.artwork} seed={track.album} size={112} radius={radius.sm + 2} />
@@ -519,7 +467,7 @@ function RecentCard({ track, onPress }: { track: Track; onPress: () => void }) {
   );
 }
 
-function SectionHead({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
+export function SectionHead({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
   return (
     <View style={styles.sectionHead}>
       <Txt variant="title" style={{ fontSize: 20 }}>

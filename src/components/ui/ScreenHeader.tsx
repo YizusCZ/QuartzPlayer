@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors } from '@/theme';
+import { colors, fonts, miseOn } from '@/theme';
 import { IconButton } from './IconButton';
 import { Txt } from './Txt';
 
@@ -17,7 +17,7 @@ export function ScreenHeader({ title, subtitle, right }: { title: string; subtit
         onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
       />
       <View style={styles.title}>
-        <Txt variant="heading" numberOfLines={1}>
+        <Txt variant="heading" numberOfLines={1} style={miseOn && styles.miseTitle}>
           {title}
         </Txt>
         {subtitle ? (
@@ -38,9 +38,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingBottom: 6,
     backgroundColor: colors.bg,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    // Mise: no ruled header, the title sits in the frame like a title card.
+    borderBottomWidth: miseOn ? 0 : StyleSheet.hairlineWidth,
     borderBottomColor: colors.line,
   },
+  miseTitle: { fontFamily: fonts.condensedBold, fontSize: 23, lineHeight: 27 },
   title: { flex: 1, paddingHorizontal: 4 },
   right: { flexDirection: 'row', alignItems: 'center' },
 });

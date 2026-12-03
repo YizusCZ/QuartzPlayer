@@ -234,6 +234,8 @@ export { CANVAS_WINDOW_SEC };
 
 export type OfficialCanvasClip = {
   url: string;
+  /** The YouTube video it comes from (to find or cut its clip on disk). */
+  videoId?: string;
   peakStart?: number;
   /** Video length and "most replayed" curve, for choosing the moment by hand. */
   duration?: number;
@@ -242,6 +244,7 @@ export type OfficialCanvasClip = {
 
 type CachedYtClip = {
   url: string | null;
+  videoId?: string;
   peakStart?: number;
   duration?: number;
   heat?: number[];
@@ -281,7 +284,7 @@ export function useOfficialCanvasClip(
    * itself came from a YouTube video (that upload may be a fan's lyric video).
    */
   officialOnly = false,
-): { clip: OfficialCanvasClip | null; loading: boolean } {
+): { clip: OfficialCanvasClip | null; loading: boolean; pick: CanvasPick | null } {
   const ytId = track.source === 'youtube' && !officialOnly ? track.uri.slice(3) : null;
   const lookupKey = enabled
     ? ytId && track.video
@@ -289,12 +292,16 @@ export function useOfficialCanvasClip(
       : `${officialOnly ? 'canvas' : 'official'}:${track.artist.toLowerCase()}\u0000${track.title.toLowerCase()}`
     : null;
   const [loaded, setLoaded] = useState<{ key: string; clip: OfficialCanvasClip | null } | null>(null);
+  // The footage is known before its stream URL: enough to play a clip already on disk.
+  const [picked, setPicked] = useState<{ key: string; pick: CanvasPick } | null>(null);
 
   useEffect(() => {
     if (!lookupKey) return;
     const hit = ytVideos.get(lookupKey);
     if (hit && Date.now() - hit.at < YT_VIDEO_TTL) return;
     let alive = true;
+    // Kept even when its stream can't be resolved (offline): a clip on disk still plays.
+    let found: CanvasPick | null = null;
     // The synced "Vídeo" mode needs the song's own cut: anime footage only for the Canvas.
     const source =
       ytId && track.video
@@ -303,24 +310,40 @@ export function useOfficialCanvasClip(
     source
       .then(async (pick) => {
         if (!pick) return null;
+        found = pick;
+        if (alive) setPicked({ key: lookupKey, pick });
         // Shared with the picker, which already started resolving it.
         const url = await streamFor(pick.videoId);
         return url
-          ? ({ url, peakStart: pick.start, duration: pick.duration, heat: pick.heat } satisfies OfficialCanvasClip)
+          ? ({
+              url,
+              videoId: pick.videoId,
+              peakStart: pick.start,
+              duration: pick.duration,
+              heat: pick.heat,
+            } satisfies OfficialCanvasClip)
           : null;
       })
       .then((clip) => {
         ytVideos.set(lookupKey, {
           url: clip?.url ?? null,
-          peakStart: clip?.peakStart,
-          duration: clip?.duration,
-          heat: clip?.heat,
-          at: Date.now(),
+          videoId: found?.videoId,
+          peakStart: found?.start,
+          duration: found?.duration,
+          heat: found?.heat,
+          // Without a stream, look again soon instead of for hours.
+          at: clip ? Date.now() : Date.now() - YT_VIDEO_TTL + 60_000,
         });
         if (alive) setLoaded({ key: lookupKey, clip });
       })
       .catch(() => {
-        ytVideos.set(lookupKey, { url: null, at: Date.now() });
+        ytVideos.set(lookupKey, {
+          url: null,
+          videoId: found?.videoId,
+          peakStart: found?.start,
+          duration: found?.duration,
+          at: Date.now() - YT_VIDEO_TTL + 60_000,
+        });
         if (alive) setLoaded({ key: lookupKey, clip: null });
       });
     return () => {
@@ -329,18 +352,28 @@ export function useOfficialCanvasClip(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one lookup per normalized song key
   }, [lookupKey]);
 
-  if (!lookupKey) return { clip: null, loading: false };
+  if (!lookupKey) return { clip: null, loading: false, pick: null };
   const cached = ytVideos.get(lookupKey);
   if (cached) {
     return {
       clip: cached.url
-        ? { url: cached.url, peakStart: cached.peakStart, duration: cached.duration, heat: cached.heat }
+        ? {
+            url: cached.url,
+            videoId: cached.videoId,
+            peakStart: cached.peakStart,
+            duration: cached.duration,
+            heat: cached.heat,
+          }
         : null,
       loading: false,
+      pick: cached.videoId
+        ? { videoId: cached.videoId, start: cached.peakStart, duration: cached.duration, kind: 'official' }
+        : null,
     };
   }
-  if (loaded?.key === lookupKey) return { clip: loaded.clip, loading: false };
-  return { clip: null, loading: true };
+  if (loaded?.key === lookupKey)
+    return { clip: loaded.clip, loading: false, pick: picked?.key === lookupKey ? picked.pick : null };
+  return { clip: null, loading: true, pick: picked?.key === lookupKey ? picked.pick : null };
 }
 
 export function VideoStage({ track, width, height, onAdd }: StageProps) {

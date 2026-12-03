@@ -1,4 +1,4 @@
-import { Alert, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Player } from '@/audio/engine';
 import {
@@ -8,7 +8,7 @@ import {
   ytInLibrary,
   type YtDownloadItem,
 } from '@/catalog/ytDownloads';
-import { deleteImported } from '@/library/scanner';
+import { confirmDeleteTrack } from '@/library/deleteTrack';
 import type { Track } from '@/library/types';
 import { openUnifiedAlbum, openUnifiedArtist } from '@/lib/unifiedCatalog';
 import { pick } from '@/lib/userMedia';
@@ -193,21 +193,17 @@ export function TrackActions() {
                   );
                 })()
               : null}
-            {track.source === 'imported' ? (
+            {track.source !== 'youtube' ? (
               <SheetItem
-                icon="delete-outline"
-                label="Eliminar archivo importado"
-                danger
-                onPress={act(() =>
-                  Alert.alert(
-                    'Eliminar archivo',
-                    `¿Eliminar “${track.title}” de Quartz? El archivo importado se borrará.`,
-                    [
-                      { text: 'Cancelar', style: 'cancel' },
-                      { text: 'Eliminar', style: 'destructive', onPress: () => deleteImported(track) },
-                    ],
-                  ),
-                )}
+                icon="check-circle"
+                label="En tu teléfono"
+                detail="Eliminar"
+                selected
+                onPress={() => {
+                  const t = track;
+                  close();
+                  setTimeout(() => confirmDeleteTrack(t), 300);
+                }}
               />
             ) : null}
           </ScrollView>

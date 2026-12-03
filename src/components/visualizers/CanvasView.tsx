@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
@@ -35,6 +36,7 @@ import { isImageBackground } from '@/lib/userMedia';
 import type { Track } from '@/library/types';
 import { loadLyrics } from '@/lyrics/loader';
 import type { LyricLine } from '@/lyrics/lrc';
+import { cachedClip, canvasStart, warmClip } from '@/media/canvasClips';
 import { useArtistMedia, useMotionArt } from '@/media/motion';
 import { useMedia } from '@/store/media';
 import { useSettings } from '@/store/settings';
@@ -194,6 +196,41 @@ function CanvasWaiting({
   );
 }
 
+const NO_TRACK: Track = {
+  id: '',
+  uri: '',
+  filename: '',
+  folder: '',
+  title: '',
+  artist: '',
+  album: '',
+  duration: 0,
+  format: { codec: 'MP3' } as Track['format'],
+  addedAt: 0,
+  mtime: 0,
+  source: 'device',
+};
+
+/**
+ * Whether this song has anything to show as a Canvas (its own video, the
+ * official clip, a saved or cached clip, motion artwork): 'none' once every
+ * lookup is done and empty. The player then stays on the cover.
+ */
+export function useCanvasState(maybe: Track | undefined): 'pending' | 'ready' | 'none' {
+  const track = maybe ?? NO_TRACK;
+  const { own } = useTrackVideo(track);
+  const motionArtEnabled = useSettings((s) => s.motionArt);
+  const { clip, loading, pick } = useOfficialCanvasClip(track, !own && motionArtEnabled, true);
+  const motion = useMotionArt(track);
+  const artistMedia = useArtistMedia(track.artist);
+  const saved = useMedia((s) => s.canvasFiles?.[track.id]);
+  if (own || clip?.url || saved || motion?.tall || motion?.square || artistMedia?.video) return 'ready';
+  if (pick && cachedClip(pick.videoId, canvasStart(pick.start, pick.duration))) return 'ready';
+  if (!maybe) return 'pending';
+  if (!motionArtEnabled) return 'none';
+  return loading ? 'pending' : 'none';
+}
+
 export function CanvasView({
   track,
   width,
@@ -208,7 +245,11 @@ export function CanvasView({
 }) {
   const { own } = useTrackVideo(track);
   const motionArtEnabled = useSettings((s) => s.motionArt);
-  const { clip: officialClip, loading: clipLoading } = useOfficialCanvasClip(track, !own && motionArtEnabled, true);
+  const {
+    clip: officialClip,
+    loading: clipLoading,
+    pick,
+  } = useOfficialCanvasClip(track, !own && motionArtEnabled, true);
   const motion = useMotionArt(track);
   const artistMedia = useArtistMedia(track.artist);
 
@@ -216,14 +257,37 @@ export function CanvasView({
   // Priority: 1) User video/GIF -> 2) Official song video/visualizer (15s most-replayed peak)
   // -> 3) Album motion visualizer (tall/square) -> 4) Artist editorial motion -> 5) Parallax cover
   const albumMotionUri = motion?.tall ?? motion?.square ?? null;
-  const loopUri = own ?? officialClip?.url ?? albumMotionUri ?? artistMedia?.video ?? null;
-  const isWindowedMv = !own && !!officialClip?.url && loopUri === officialClip.url;
   // The moment you picked by hand beats the automatic one.
   const chosen = useMedia((s) => s.canvasMoments?.[track.id]);
+  const quality = useSettings((s) => s.canvasQuality ?? 'balanced');
+  // A clip saved with the download (offline), unless you have since picked another moment.
+  const saved = useMedia((s) => s.canvasFiles?.[track.id]);
+  const savedUri = useMemo(() => {
+    if (!saved || (chosen != null && Math.abs(chosen - saved.start) > 1)) return null;
+    try {
+      return new File(saved.uri).exists ? saved.uri : null;
+    } catch {
+      return null;
+    }
+  }, [saved, chosen]);
+  // The window already cut to disk on an earlier play (or ahead of time, as the next song).
+  const start = pick ? canvasStart(chosen ?? pick.start, pick.duration) : undefined;
+  const localUri = useMemo(
+    () => (pick && start != null ? cachedClip(pick.videoId, start) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the quality picks the file
+    [pick, start, quality],
+  );
+  const fileUri = savedUri ?? localUri;
+  const loopUri = own ?? fileUri ?? officialClip?.url ?? albumMotionUri ?? artistMedia?.video ?? null;
+  const isWindowedMv = !own && !fileUri && !!officialClip?.url && loopUri === officialClip.url;
   const look = useSettings((s) => s.canvasLook ?? 'none');
   const moment = chosen ?? officialClip?.peakStart;
   const [readyUri, setReadyUri] = useState<string | null>(null);
   const ready = !!loopUri && readyUri === loopUri;
+  // Streaming this time: once it plays, cut its window to disk so next time starts at once.
+  useEffect(() => {
+    if (ready && isWindowedMv && pick && start != null) warmClip(pick.videoId, start);
+  }, [ready, isWindowedMv, pick, start]);
   // Keep the waiting shot under the clip until its fade-in has finished, then drop it.
   const [coveredUri, setCoveredUri] = useState<string | null>(null);
   const covered = ready && coveredUri === loopUri;
@@ -242,13 +306,16 @@ export function CanvasView({
 
   return (
     <View style={{ width, height, backgroundColor: '#08080A', overflow: 'hidden' }}>
-      {/* Seamless living fallback underneath until the video/GIF paints its first frame */}
-      {!covered ? (
-        <CanvasWaiting track={track} width={width} height={height} waiting={clipLoading || (!!loopUri && !ready)} />
-      ) : null}
-
-      {/* The footage, graded by the chosen cinematic look. */}
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, look !== 'none' && { filter: lookFilter(look) }]}>
+      {/* The whole shot is graded as one: the waiting frame and the footage. The
+          graded layer is opaque, so Android's colour matrix never tints empty pixels. */}
+      <View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, look !== 'none' && { backgroundColor: '#08080A', filter: lookFilter(look) }]}
+      >
+        {/* Seamless living fallback underneath until the video/GIF paints its first frame */}
+        {!covered ? (
+          <CanvasWaiting track={track} width={width} height={height} waiting={clipLoading || (!!loopUri && !ready)} />
+        ) : null}
         {!active ? null : isGifOrStill && own ? (
           <Image
             source={{ uri: own }}
@@ -268,7 +335,7 @@ export function CanvasView({
           />
         ) : null}
       </View>
-      {ready ? <CanvasLookOverlay look={look} height={height} /> : null}
+      {ready ? <CanvasLookOverlay key={look} look={look} height={height} /> : null}
 
       {/* Soft cinematic scrims so top context and bottom controls stay effortlessly readable */}
       <LinearGradient

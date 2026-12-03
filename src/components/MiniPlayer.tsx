@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Player, transport } from '@/audio/engine';
 import { trackById, useLibrary } from '@/store/library';
 import { currentTrackId, usePlayer } from '@/store/player';
-import { colors, glassOn, useAccent } from '@/theme';
+import { colors, glassOn, miseOn, useAccent } from '@/theme';
 import { Artwork } from './ui/Artwork';
 import { FormatBadge } from './ui/FormatBadge';
 import { IconButton } from './ui/IconButton';
@@ -22,7 +22,8 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 /** Cambio de canción: fundido corto (sólo tras el montaje, ver abajo). */
 const SWAP = FadeIn.duration(240);
 
-export function MiniPlayer() {
+/** `lift`: how far above the bottom edge it floats (over the tab bar); safe area included. */
+export function MiniPlayer({ lift }: { lift?: number } = {}) {
   useAccent();
   const insets = useSafeAreaInsets();
   const id = usePlayer(currentTrackId);
@@ -49,7 +50,7 @@ export function MiniPlayer() {
   return (
     // No entering animation: every screen mounts its own mini player, and a
     // fade-in on each push read as lag.
-    <Animated.View ref={tourRef} style={[styles.wrap, { paddingBottom: insets.bottom + 8 }]}>
+    <Animated.View ref={tourRef} style={[styles.wrap, { paddingBottom: lift != null ? lift + 8 : insets.bottom + 8 }]}>
       <AnimatedPressable
         style={[styles.bar, pressStyle]}
         onPressIn={() => press.set(withTiming(1, { duration: 90 }))}
@@ -99,11 +100,11 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingLeft: 12,
     paddingRight: 4,
-    borderRadius: 20,
+    borderRadius: miseOn ? 14 : 20,
     backgroundColor: colors.floatingBar,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: glassOn ? 'rgba(255,255,255,0.22)' : colors.line,
+    borderColor: glassOn ? 'rgba(255,255,255,0.22)' : miseOn ? 'rgba(255,248,236,0.12)' : colors.line,
     shadowColor: '#000',
     shadowOpacity: 0.34,
     shadowRadius: 16,

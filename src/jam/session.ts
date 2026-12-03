@@ -33,6 +33,7 @@
  * messages and drive the host's player while they last; meanwhile nobody's
  * taps change the music.
  */
+import { onlineId, onlineIds } from './onlineTwin';
 import { AppState } from 'react-native';
 import { RealtimeClient, type RealtimeChannel } from '@supabase/realtime-js';
 import { AudioRouteModule } from '../../modules/audio-route';
@@ -454,20 +455,22 @@ function hostController(command: string, args: unknown[]): boolean {
   }
   if (command === 'playTracks' || command === 'enqueue' || command === 'playNext') {
     const ids = (command === 'playNext' ? [args[0]] : args[0]) as string[];
-    const yt = ids.filter(isYt);
-    if (!yt.length) {
-      toast('En la sala solo se comparten canciones de YouTube');
-      return true;
-    }
-    if (yt.length !== ids.length) {
-      toast('Tus archivos no se comparten: solo entran las de YouTube');
-      direct(() => {
-        if (command === 'playTracks') {
-          const start = ids[(args[1] as number) ?? 0];
-          Player.playTracks(yt, Math.max(0, yt.indexOf(start)), args[2] as { shuffle?: boolean });
-        } else Player.enqueue(yt);
+    if (!ids.every(isYt)) {
+      // Songs from your phone enter as their YouTube version: everyone streams the same song.
+      const startAt = (args[1] as number) ?? 0;
+      // Start from the song you tapped, then what follows it.
+      const ordered = command === 'playTracks' ? [...ids.slice(startAt), ...ids.slice(0, startAt)] : ids;
+      toast('Buscando tus canciones en YouTube Music…');
+      void onlineIds(ordered).then(({ ids: yt, missing, skipped }) => {
+        noteMissing(missing, skipped, yt.length);
+        if (!yt.length) return;
+        direct(() => {
+          if (command === 'playTracks') Player.playTracks(yt, 0, args[2] as { shuffle?: boolean });
+          else if (command === 'playNext') Player.playNext(yt[0]);
+          else Player.enqueue(yt);
+        });
+        scheduleState();
       });
-      scheduleState();
       return true;
     }
   }
@@ -780,6 +783,18 @@ function onPong(p: { to: string; t0: number; th: number }) {
   offset = best.reduce((a, b) => a + b.offset, 0) / best.length;
 }
 
+/** Tells how many of your songs stayed out of the room (no YouTube version, or too many at once). */
+function noteMissing(missing: number, skipped: number, added: number) {
+  if (!added && !skipped) {
+    toast(missing === 1 ? 'No encontramos esa canción en YouTube Music' : 'No encontramos esas canciones en YouTube Music');
+    return;
+  }
+  const parts: string[] = [];
+  if (missing) parts.push(missing === 1 ? '1 canción no está en YouTube Music' : `${missing} canciones no están en YouTube Music`);
+  if (skipped) parts.push(`${skipped} quedaron fuera (máximo 30 a la vez)`);
+  if (parts.length) toast(parts.join(' · '));
+}
+
 function guestController(command: string, args: unknown[]): boolean {
   if (inGame()) {
     toast(GAME_BUSY);
@@ -787,16 +802,22 @@ function guestController(command: string, args: unknown[]): boolean {
   }
   const can = last?.mode === 'all';
   const add = (ids: string[], next = false) => {
-    const lib = useLibrary.getState();
-    const tracks = ids
-      .filter(isYt)
-      .map((id) => trackById(lib, id))
-      .filter((t): t is Track => !!t);
-    if (!tracks.length) return toast('En la sala solo se comparten canciones de YouTube');
-    for (const t of tracks) sendCommand({ type: 'add', track: roomTrack(t), next });
-    toast(
-      tracks.length === 1 ? `“${tracks[0].title}” añadida a la sala` : `${tracks.length} canciones añadidas a la sala`,
-    );
+    const send = (yt: string[]) => {
+      const lib = useLibrary.getState();
+      const tracks = yt.map((id) => trackById(lib, id)).filter((t): t is Track => !!t);
+      if (!tracks.length) return;
+      for (const t of tracks) sendCommand({ type: 'add', track: roomTrack(t), next });
+      toast(
+        tracks.length === 1 ? `“${tracks[0].title}” añadida a la sala` : `${tracks.length} canciones añadidas a la sala`,
+      );
+    };
+    if (ids.every(isYt)) return send(ids);
+    // Songs from your phone go in as their YouTube version.
+    toast('Buscando tus canciones en YouTube Music…');
+    void onlineIds(ids).then(({ ids: yt, missing, skipped }) => {
+      noteMissing(missing, skipped, yt.length);
+      send(yt);
+    });
   };
   switch (command) {
     case 'next':
@@ -1004,7 +1025,15 @@ export const Jam = {
   vote: (id: string) => sendCommand({ type: 'vote', id }),
   voteSkip: () => sendCommand({ type: 'skip' }),
   add(t: Track, next = false) {
-    if (t.source !== 'youtube') return toast('En la sala solo se comparten canciones de YouTube');
+    if (t.source !== 'youtube') {
+      // From your phone: it goes in as its YouTube version, if there is one.
+      void onlineId(t.id).then((id) => {
+        const yt = id ? trackById(useLibrary.getState(), id) : undefined;
+        if (!yt) return toast(`No encontramos “${t.title}” en YouTube Music`);
+        sendCommand({ type: 'add', track: roomTrack(yt), next });
+      });
+      return;
+    }
     useLibrary.getState().addRemote([t]);
     sendCommand({ type: 'add', track: roomTrack(t), next });
   },

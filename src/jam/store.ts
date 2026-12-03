@@ -3,23 +3,25 @@ import { persist } from 'zustand/middleware';
 import { persistStorage } from '@/store/storage';
 import type { ChatMessage, GameState, Member, Reaction, RoomState } from './types';
 
-/** Who you are in a room: a mineral, with its own colour and cut. */
-export type JamGem = { name: string; color: string; light: string; dark: string; cut: string };
+/**
+ * Who you are in a room: an avatar. The colour is what travels between phones
+ * (older versions know only colours), and each colour has its own picture.
+ */
+export type JamGem = { name: string; color: string; avatar: number };
 
 export const JAM_GEMS: JamGem[] = [
-  { name: 'Ámbar', color: '#F08A24', light: '#FFD39A', dark: '#9A4A06', cut: 'oval' },
-  { name: 'Turmalina', color: '#F107A3', light: '#FF9AD9', dark: '#8A0060', cut: 'pear' },
-  { name: 'Amatista', color: '#7B2FF7', light: '#C9A8FF', dark: '#3E0FA0', cut: 'crystal' },
-  { name: 'Zafiro', color: '#4FB3E8', light: '#BDE8FF', dark: '#1B5F9E', cut: 'brilliant' },
-  { name: 'Aguamarina', color: '#2EC4B6', light: '#A8F5EC', dark: '#0F6D65', cut: 'marquise' },
-  { name: 'Citrino', color: '#FFBF69', light: '#FFF0C2', dark: '#B57A12', cut: 'cushion' },
-  { name: 'Rubí', color: '#FF5A5F', light: '#FFB3B5', dark: '#A3121B', cut: 'trillion' },
-  { name: 'Esmeralda', color: '#9BE15D', light: '#DDFBB8', dark: '#3E8A12', cut: 'emerald' },
+  { name: 'Rockero', color: '#F08A24', avatar: require('../../assets/images/avatars/a1.jpg') },
+  { name: 'Al micro', color: '#F107A3', avatar: require('../../assets/images/avatars/a2.jpg') },
+  { name: 'Solista', color: '#7B2FF7', avatar: require('../../assets/images/avatars/a3.jpg') },
+  { name: 'Relajado', color: '#4FB3E8', avatar: require('../../assets/images/avatars/a4.jpg') },
+  { name: 'Tierno', color: '#2EC4B6', avatar: require('../../assets/images/avatars/a5.jpg') },
+  { name: 'Afinado', color: '#FFBF69', avatar: require('../../assets/images/avatars/a6.jpg') },
+  { name: 'Serio', color: '#FF5A5F', avatar: require('../../assets/images/avatars/a7.jpg') },
 ];
 
 export const JAM_COLORS = JAM_GEMS.map((g) => g.color);
 
-/** The mineral for a member's colour (older or unknown colours get a stable one). */
+/** The avatar for a member's colour (older or unknown colours get a stable one). */
 export function gemFor(color: string): JamGem {
   const hit = JAM_GEMS.find((g) => g.color.toLowerCase() === color.toLowerCase());
   if (hit) return hit;

@@ -23,6 +23,9 @@ type Media = {
   /** The Canvas moment you chose by hand, per track id (start second in the official video). */
   canvasMoments: Record<string, number>;
   setCanvasMoment: (id: string, start: number | null) => void;
+  /** Canvas clips saved with a downloaded song (offline), by track id. */
+  canvasFiles: Record<string, { uri: string; videoId: string; start: number }>;
+  setCanvasFile: (id: string, file: { uri: string; videoId: string; start: number } | null) => void;
   /** Motion artwork lookups by album key; null means "looked, nothing found". */
   motion: Record<string, { art: MotionArt | null; at: number }>;
   /** Cinematic artist video & portrait lookups by normalized artist key. */
@@ -46,6 +49,14 @@ export const useMedia = create<Media>()(
           if (start == null) delete canvasMoments[id];
           else canvasMoments[id] = Math.round(start * 10) / 10;
           return { canvasMoments };
+        }),
+      canvasFiles: {},
+      setCanvasFile: (id, file) =>
+        set((s) => {
+          const canvasFiles = { ...(s.canvasFiles ?? {}) };
+          if (file) canvasFiles[id] = file;
+          else delete canvasFiles[id];
+          return { canvasFiles };
         }),
       motion: {},
       artists: {},

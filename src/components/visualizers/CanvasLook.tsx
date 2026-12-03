@@ -5,9 +5,16 @@
  * scope letterbox bars.
  */
 import { useEffect } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from 'react-native-reanimated';
 import { Icon, type IconName } from '@/components/ui/Icon';
 import { Txt } from '@/components/ui/Txt';
 import { tap } from '@/lib/haptics';
@@ -24,7 +31,12 @@ export const CANVAS_LOOKS: { id: CanvasLook; label: string; icon: IconName }[] =
   { id: 'scope', label: 'Panorámico', icon: 'aspect-ratio' },
 ];
 
-/** The colour grade, applied to the footage's container. */
+/**
+ * The colour grade, applied to the footage's container. Android draws these as
+ * one colour matrix on a hardware layer; contrast below 1 adds light even to
+ * transparent pixels, so the grades only ever raise contrast and the graded
+ * layer is kept opaque (see CanvasView).
+ */
 export function lookFilter(look: CanvasLook): ViewStyle['filter'] | undefined {
   switch (look) {
     case 'cine':
@@ -32,9 +44,9 @@ export function lookFilter(look: CanvasLook): ViewStyle['filter'] | undefined {
     case 'noir':
       return [{ grayscale: 1 }, { contrast: 1.32 }, { brightness: 0.92 }];
     case 'vintage':
-      return [{ sepia: 0.42 }, { contrast: 0.94 }, { saturate: 0.86 }, { brightness: 1.03 }];
+      return [{ sepia: 0.4 }, { saturate: 0.88 }, { brightness: 0.98 }];
     case 'dream':
-      return [{ brightness: 1.07 }, { saturate: 1.18 }, { contrast: 0.92 }];
+      return [{ brightness: 1.06 }, { saturate: 1.16 }];
     case 'scope':
       return [{ contrast: 1.08 }, { saturate: 1.05 }];
     default:
@@ -43,43 +55,62 @@ export function lookFilter(look: CanvasLook): ViewStyle['filter'] | undefined {
 }
 
 const GRAIN = require('../../../assets/images/grain.png');
+/** Grain tile size in dp (the 256 px texture, drawn at roughly device pixels). */
+const TILE = 128;
 
 /** Film grain: one noise tile, jittered a few times a second like real grain. */
-function Grain({ opacity }: { opacity: number }) {
+export function Grain({ opacity, running = true }: { opacity: number; running?: boolean }) {
   const t = useSharedValue(0);
   useEffect(() => {
+    if (!running) return;
     t.value = withRepeat(withTiming(1, { duration: 900, easing: Easing.linear }), -1, false);
-  }, [t]);
+    return () => cancelAnimation(t);
+  }, [t, running]);
   const jitter = useAnimatedStyle(() => {
     // Hop to one of 8 offsets (≈9 fps): steady grain looks like a dirty lens.
-    const step = Math.floor(t.value * 8);
+    const step = Math.min(7, Math.floor(t.value * 8));
     return {
       transform: [{ translateX: -((step * 37) % 128) }, { translateY: -((step * 71) % 128) }],
     };
   });
+  // Android drew resizeMode="repeat" as a single tile (a lighter square in the
+  // corner), so the tiles are laid out by hand: one bitmap, drawn N times.
+  const { width, height } = useWindowDimensions();
+  const cols = Math.ceil(width / TILE) + 1;
+  const rows = Math.ceil(height / TILE) + 1;
   return (
     <Animated.View pointerEvents="none" style={[styles.grain, { opacity }, jitter]}>
-      <Image source={GRAIN} resizeMode="repeat" style={StyleSheet.absoluteFill} />
+      {Array.from({ length: rows }, (_, r) => (
+        <View key={r} style={styles.grainRow}>
+          {Array.from({ length: cols }, (_, c) => (
+            <Image key={c} source={GRAIN} style={styles.tile} fadeDuration={0} />
+          ))}
+        </View>
+      ))}
     </Animated.View>
   );
 }
 
 function Vignette({ strength }: { strength: number }) {
   const edge = `rgba(0,0,0,${strength})`;
+  // Eased, wide falloff at the sides: a lens vignette, never a visible band.
+  const side = [edge, `rgba(0,0,0,${strength * 0.5})`, `rgba(0,0,0,${strength * 0.16})`, 'rgba(0,0,0,0)'] as const;
   return (
     <>
       <LinearGradient
         pointerEvents="none"
-        colors={[edge, 'rgba(0,0,0,0)']}
+        colors={side}
+        locations={[0, 0.14, 0.3, 0.46]}
         start={{ x: 0, y: 0.5 }}
-        end={{ x: 0.32, y: 0.5 }}
+        end={{ x: 1, y: 0.5 }}
         style={StyleSheet.absoluteFill}
       />
       <LinearGradient
         pointerEvents="none"
-        colors={['rgba(0,0,0,0)', edge]}
-        start={{ x: 0.68, y: 0.5 }}
-        end={{ x: 1, y: 0.5 }}
+        colors={side}
+        locations={[0, 0.14, 0.3, 0.46]}
+        start={{ x: 1, y: 0.5 }}
+        end={{ x: 0, y: 0.5 }}
         style={StyleSheet.absoluteFill}
       />
       <LinearGradient
@@ -92,42 +123,56 @@ function Vignette({ strength }: { strength: number }) {
   );
 }
 
-/** Everything drawn over the graded footage for a look. */
+/**
+ * Everything drawn over the graded footage for a look. It fades in with the
+ * clip, and the scope bars close in like a projector's masking.
+ */
 export function CanvasLookOverlay({ look, height }: { look: CanvasLook; height: number }) {
-  if (look === 'none') return null;
+  const shown = useSharedValue(0);
+  useEffect(() => {
+    shown.value = 0;
+    shown.value = withTiming(1, { duration: 900, easing: Easing.out(Easing.exp) });
+    return () => cancelAnimation(shown);
+  }, [look, shown]);
   // 2.39:1 bars on a phone screen held upright: a cinema frame in the middle.
   const bar = Math.round(height * 0.17);
+  const fade = useAnimatedStyle(() => ({ opacity: shown.value }));
+  const topBar = useAnimatedStyle(() => ({ transform: [{ translateY: (shown.value - 1) * bar }] }));
+  const bottomBar = useAnimatedStyle(() => ({ transform: [{ translateY: (1 - shown.value) * bar }] }));
+  if (look === 'none') return null;
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      {look === 'cine' ? <Vignette strength={0.42} /> : null}
-      {look === 'noir' ? (
-        <>
-          <Vignette strength={0.62} />
-          <Grain opacity={0.14} />
-        </>
-      ) : null}
-      {look === 'vintage' ? (
-        <>
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(255,170,90,0.07)' }]} />
-          <Vignette strength={0.48} />
-          <Grain opacity={0.18} />
-        </>
-      ) : null}
-      {look === 'dream' ? (
-        <>
-          <LinearGradient
-            colors={['rgba(255,236,220,0.16)', 'rgba(255,236,220,0)', 'rgba(190,170,255,0.12)']}
-            locations={[0, 0.5, 1]}
-            style={StyleSheet.absoluteFill}
-          />
-          <Vignette strength={0.28} />
-        </>
-      ) : null}
+      <Animated.View style={[StyleSheet.absoluteFill, fade]}>
+        {look === 'cine' ? <Vignette strength={0.42} /> : null}
+        {look === 'noir' ? (
+          <>
+            <Vignette strength={0.62} />
+            <Grain opacity={0.14} />
+          </>
+        ) : null}
+        {look === 'vintage' ? (
+          <>
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(255,170,90,0.07)' }]} />
+            <Vignette strength={0.48} />
+            <Grain opacity={0.18} />
+          </>
+        ) : null}
+        {look === 'dream' ? (
+          <>
+            <LinearGradient
+              colors={['rgba(255,236,220,0.16)', 'rgba(255,236,220,0)', 'rgba(190,170,255,0.12)']}
+              locations={[0, 0.5, 1]}
+              style={StyleSheet.absoluteFill}
+            />
+            <Vignette strength={0.28} />
+          </>
+        ) : null}
+        {look === 'scope' ? <Grain opacity={0.07} /> : null}
+      </Animated.View>
       {look === 'scope' ? (
         <>
-          <View style={[styles.bar, { top: 0, height: bar }]} />
-          <View style={[styles.bar, { bottom: 0, height: bar }]} />
-          <Grain opacity={0.07} />
+          <Animated.View style={[styles.bar, { top: 0, height: bar }, topBar]} />
+          <Animated.View style={[styles.bar, { bottom: 0, height: bar }, bottomBar]} />
         </>
       ) : null}
     </View>
@@ -135,7 +180,9 @@ export function CanvasLookOverlay({ look, height }: { look: CanvasLook; height: 
 }
 
 const styles = StyleSheet.create({
-  grain: { position: 'absolute', top: 0, left: 0, right: -128, bottom: -128 },
+  grain: { position: 'absolute', top: 0, left: 0, right: -TILE, bottom: -TILE, overflow: 'hidden' },
+  grainRow: { flexDirection: 'row' },
+  tile: { width: TILE, height: TILE },
   bar: { position: 'absolute', left: 0, right: 0, backgroundColor: '#000' },
 });
 

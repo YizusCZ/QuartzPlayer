@@ -17,10 +17,10 @@ export const colors = {
   text: '#F2F0EC',
   textDim: '#A19D96',
   textMute: '#6B6863',
-  accent: '#F08A24',
-  accentSoft: 'rgba(240,138,36,0.14)',
+  accent: '#F5F1E8',
+  accentSoft: 'rgba(245,241,232,0.16)',
   /** Text/icon colour on top of an accent fill. */
-  onAccent: '#1A1206',
+  onAccent: '#15120E',
   hires: '#D9B45A',
   hiresDeep: '#8A6A22',
   danger: '#E5484D',
@@ -35,32 +35,40 @@ export const colors = {
 };
 
 /**
- * Liquid Glass: enabled by default on every install. Screens see through to
- * src/components/GlassBackdrop.tsx; only an explicit opt-out marker file
- * (`quartz-liquid-glass-off`) turns it off.
+ * The app's style, picked in Ajustes and applied at launch (tokens are read
+ * when each screen's StyleSheet is built, so changing it restarts Quartz):
+ *   - mise:    the default. Mise (en scène): the player's cinema look across the
+ *              whole app, a dim projection of what is playing behind every screen.
+ *   - glass:   Liquid Glass, translucent panes over the cover's colours.
+ *   - classic: solid dark surfaces.
+ * Each choice but the default leaves a marker file in the documents folder.
  */
-const glassOffFile = () => new File(Paths.document, 'quartz-liquid-glass-off');
-const legacyGlassFile = () => new File(Paths.document, 'quartz-liquid-glass');
+export type AppStyle = 'classic' | 'glass' | 'mise';
 
-function readGlass() {
+const glassOffFile = () => new File(Paths.document, 'quartz-liquid-glass-off');
+const glassFile = () => new File(Paths.document, 'quartz-liquid-glass');
+const miseFile = () => new File(Paths.document, 'quartz-style-mise');
+
+function readStyle(): AppStyle {
   try {
-    return !glassOffFile().exists;
+    if (miseFile().exists) return 'mise';
+    if (glassOffFile().exists) return 'classic';
+    return glassFile().exists ? 'glass' : 'mise';
   } catch {
-    return true;
+    return 'mise';
   }
 }
 
-export const glassOn = readGlass();
+export const appStyle: AppStyle = readStyle();
+export const glassOn = appStyle === 'glass';
+export const miseOn = appStyle === 'mise';
 
-export function saveGlass(on: boolean) {
-  const off = glassOffFile();
-  const legacy = legacyGlassFile();
-  if (on) {
-    if (off.exists) off.delete();
-    if (!legacy.exists) legacy.create();
-  } else {
-    if (!off.exists) off.create();
-    if (legacy.exists) legacy.delete();
+export function saveStyle(style: AppStyle) {
+  const markers = { mise: miseFile(), glass: glassFile(), classic: glassOffFile() };
+  for (const [name, file] of Object.entries(markers)) {
+    if (name === style) {
+      if (!file.exists) file.create();
+    } else if (file.exists) file.delete();
   }
 }
 
@@ -80,12 +88,34 @@ if (glassOn) {
   });
 }
 
-/** The lit edge of a pane of glass; nothing with the theme off. */
+if (miseOn) {
+  // A dark auditorium: near-black, warm projector-white type, panels that are
+  // barely-there smoke over the projection rather than cards.
+  Object.assign(colors, {
+    bg: 'transparent',
+    base: '#060607',
+    surface: 'rgba(255,248,236,0.055)',
+    surface2: 'rgba(255,248,236,0.095)',
+    surface3: 'rgba(255,248,236,0.15)',
+    line: 'rgba(255,248,236,0.1)',
+    text: '#F5F1E8',
+    textDim: 'rgba(245,241,232,0.72)',
+    textMute: 'rgba(245,241,232,0.5)',
+    floating: 'rgba(13,12,14,0.985)',
+    floatingBar: 'rgba(17,16,19,0.985)',
+    floatingControl: 'rgba(255,248,236,0.1)',
+  });
+}
+
+/** The lit edge of a pane; a faint hairline in Mise, nothing in Clásico. */
 export const glassEdge = glassOn
   ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.22)' }
-  : {};
+  : miseOn
+    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,248,236,0.12)' }
+    : {};
 
 export const ACCENTS: { name: string; hex: string }[] = [
+  { name: 'Blanco', hex: '#F5F1E8' },
   { name: 'Ámbar', hex: '#F08A24' },
   { name: 'Coral', hex: '#FF6B5B' },
   { name: 'Rosa', hex: '#F25CA2' },
@@ -138,5 +168,6 @@ export const fonts = {
   hand: 'Caveat_600SemiBold',
 } as const;
 
-export const radius = { sm: 8, md: 14, lg: 20, xl: 28 } as const;
+// Mise frames things a little squarer, like a screen rather than a bubble.
+export const radius = miseOn ? ({ sm: 6, md: 10, lg: 16, xl: 22 } as const) : ({ sm: 8, md: 14, lg: 20, xl: 28 } as const);
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;

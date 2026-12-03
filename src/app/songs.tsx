@@ -35,7 +35,7 @@ import { currentTrackId, usePlayer } from '@/store/player';
 import { useUI } from '@/store/ui';
 import { colors, fonts, radius, useAccent } from '@/theme';
 
-type Filter = 'all' | 'hires' | 'favorites' | 'recent' | 'top' | 'album' | 'artist' | 'genre' | 'folder' | 'playlist';
+type Filter = 'all' | 'hires' | 'favorites' | 'recent' | 'added' | 'top' | 'album' | 'artist' | 'genre' | 'folder' | 'playlist';
 
 const SORTS: { key: SortKey; label: string }[] = [
   { key: 'title', label: 'Título' },
@@ -92,6 +92,8 @@ export default function Songs() {
           .filter((t) => plays[t.id])
           .sort((a, b) => plays[b.id].last - plays[a.id].last)
           .slice(0, 100);
+      case 'added':
+        return [...all].sort((a, b) => b.addedAt - a.addedAt).slice(0, 200);
       case 'top':
         return [...all, ...Object.values(remote)]
           .filter((t) => plays[t.id])

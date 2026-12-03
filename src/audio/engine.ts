@@ -40,6 +40,12 @@ const startSec = (a: StartAt) => (typeof a === 'function' ? a() : a);
 let notifAsked = false;
 /** While a stream's URL resolves the native player still holds the last song: where the new one will start. */
 let resolvingAt: number | null = null;
+/**
+ * Whether the song being resolved starts playing once it arrives. Play/pause
+ * meanwhile change this, never the native player (it still holds the last
+ * song, which would otherwise sound for a moment).
+ */
+let resolvingPlay = false;
 let lastTime = 0;
 let lastMoveAt = 0;
 /** This phone is a room's guest (`setRoomPlayback`). */
@@ -298,7 +304,8 @@ export function prefetchStream(t: Track | undefined, bytes = true) {
 function warmNext(id: string, left: number) {
   const s = state();
   const next = () => trackOf(s.queue[s.index + 1]);
-  if (urlWarmedAfter !== id && (clipMode || roomMode)) {
+  // The next song's URL a few seconds in (a skip right away costs nothing); its first bytes near the end.
+  if (urlWarmedAfter !== id && (clipMode || roomMode || state().position > 6)) {
     urlWarmedAfter = id;
     prefetchStream(next(), false);
   }
@@ -332,11 +339,12 @@ function load(id: string, autoplay: boolean, startAt: StartAt = 0): boolean {
     loadSeq: s.loadSeq + 1,
   }));
   transport.value = { playing: false, position: at0, duration: t.duration, rate: 1, at: Date.now() };
+  resolvingPlay = autoplay;
   YouTubeModule.resolve(videoId)
     .then((info) => {
       streams.set(videoId, { url: info.url, at: Date.now() });
       // Start first, write to the library after: the sound should not wait for it.
-      if (token === loadToken) start(trackOf(id) ?? t, info.url, autoplay, startAt);
+      if (token === loadToken) start(trackOf(id) ?? t, info.url, resolvingPlay, startAt);
       noteStream(id, info);
     })
     .catch((e: Error) => {
@@ -372,8 +380,70 @@ function notifyOnce(kind: string, message: string) {
   useUI.getState().showToast(message);
 }
 
+/* ───────────── fades (Ajustes → Fundido entre canciones) ───────────── */
+
+let fadeTimer: ReturnType<typeof setInterval> | null = null;
+let volume = 1;
+/** The song whose ending is already fading out. */
+let fadingOut: string | null = null;
+
+function setVolume(v: number) {
+  volume = Math.max(0, Math.min(1, v));
+  try {
+    if (player) player.volume = volume * volume; // perceptual curve
+  } catch {
+    // best-effort
+  }
+}
+
+/** Glide the volume to `to` over `ms`, then run `done`. */
+function ramp(to: number, ms: number, done?: () => void) {
+  if (fadeTimer) clearInterval(fadeTimer);
+  fadeTimer = null;
+  if (ms <= 0) {
+    setVolume(to);
+    done?.();
+    return;
+  }
+  const from = volume;
+  const t0 = Date.now();
+  fadeTimer = setInterval(() => {
+    const k = Math.min(1, (Date.now() - t0) / ms);
+    setVolume(from + (to - from) * k);
+    if (k >= 1) {
+      if (fadeTimer) clearInterval(fadeTimer);
+      fadeTimer = null;
+      done?.();
+    }
+  }, 40);
+}
+
+/** Seconds of fade between songs, 0 when off (and in rooms or with smart transitions, which mix on their own). */
+function fadeSec(): number {
+  const st = useSettings.getState();
+  if (following || roomMode || st.smartTransitions) return 0;
+  return st.fadeSeconds ?? 0;
+}
+
+function fadeTick(pos: number, duration: number, playing: boolean) {
+  const f = fadeSec();
+  if (!f || !playing || duration <= f * 2 || state().repeat === 'one') return;
+  const left = duration - pos;
+  if (left <= f && left > 0.2 && fadingOut !== loadedId && !fadeTimer) {
+    fadingOut = loadedId;
+    ramp(0, left * 1000);
+  }
+}
+
 function start(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
   if (!player) return;
+  // A new song: fade in (or straight to full volume when fades are off).
+  fadingOut = null;
+  const f = fadeSec();
+  if (f && autoplay) {
+    setVolume(0);
+    ramp(1, f * 1000);
+  } else ramp(1, 0);
   cancelStems();
   stemOffset = 0;
   streamFailures = 0;
@@ -426,7 +496,10 @@ function onStatus(raw: AudioStatus) {
           duration: raw.duration > 0 ? raw.duration + stemOffset : raw.duration,
         }
       : raw;
+  // Fetching the next song's stream: the native player still reports the last one.
+  if (resolvingAt != null) return;
   const s = state();
+  fadeTick(st.currentTime, st.duration > 0 ? st.duration : s.duration, st.playing);
   if (pendingSeek != null && st.isLoaded) {
     // Read now, not when loading began: a room's target moved on meanwhile.
     const at = startSec(pendingSeek);
@@ -690,20 +763,45 @@ export const Player = {
       load(id, true, s.position);
       return;
     }
-    if (player.playing) player.pause();
-    else {
+    if (resolvingAt != null) {
+      // Still fetching this song: only decide whether it starts playing.
+      resolvingPlay = !resolvingPlay;
+      set({ playing: resolvingPlay, buffering: resolvingPlay });
+      return;
+    }
+    const soft = useSettings.getState().fadeOnPause && !following;
+    if (player.playing) {
+      if (soft) ramp(0, 220, () => player?.pause());
+      else player.pause();
+    } else {
       if (s.duration > 0 && s.position >= s.duration - 0.3) seekTo(0);
-      player.play();
+      if (soft) {
+        setVolume(0);
+        player.play();
+        ramp(1, 260);
+      } else {
+        ramp(1, 0);
+        player.play();
+      }
     }
   },
 
   pause() {
+    if (resolvingAt != null) {
+      resolvingPlay = false;
+      set({ playing: false, buffering: false });
+      return;
+    }
     player?.pause();
   },
 
   /** Plays what is loaded, nothing else (a room following its host). */
   resume() {
     lastMoveAt = Date.now();
+    if (resolvingAt != null) {
+      resolvingPlay = true;
+      return;
+    }
     player?.play();
   },
 
@@ -736,6 +834,11 @@ export const Player = {
   seek(sec: number) {
     if (intercept('seek', sec)) return;
     if (!player) return;
+    // Leaving a fading ending: back to full volume.
+    if (fadingOut) {
+      fadingOut = null;
+      ramp(1, 0);
+    }
     const s = state();
     const to = Math.max(0, Math.min(sec, s.duration || sec));
     spinKick.value += Math.sign(to - s.position) * Math.min(1, Math.abs(to - s.position) / 60);
@@ -877,6 +980,45 @@ export const Player = {
     }
     if (playing && !player.playing) player.play();
     else if (!playing && player.playing) player.pause();
+  },
+
+  /**
+   * A song left the library. With `withId` (its YouTube version) the queue keeps it
+   * under that id and, if it is the one playing, carries on from the same second
+   * once the stream is ready (the deleted file keeps sounding until then). Without,
+   * it leaves the queue: the next one plays, or the player stops if it was the last.
+   */
+  replaceTrack(id: string, withId: string | null) {
+    const s = state();
+    if (!s.queue.includes(id)) return;
+    if (!withId) {
+      for (let i = state().queue.lastIndexOf(id); i !== -1; i = state().queue.lastIndexOf(id)) removeAt(i);
+      return;
+    }
+    const current = s.queue[s.index] === id;
+    set({
+      queue: s.queue.map((x) => (x === id ? withId : x)),
+      baseQueue: s.baseQueue.map((x) => (x === id ? withId : x)),
+    });
+    if (!current || loadedId !== id) return;
+    const t = trackOf(withId);
+    const swap = () => {
+      const now = state();
+      if (now.queue[now.index] !== withId || loadedId !== id) return;
+      // Read before the swap: once the new source loads, the player is back at 0.
+      const at = playerTime();
+      load(withId, !!player?.playing, at);
+    };
+    if (!t || t.source !== 'youtube') return swap();
+    const videoId = t.uri.slice(3);
+    const hit = streams.get(videoId);
+    if (hit && Date.now() - hit.at < STREAM_TTL) return swap();
+    YouTubeModule.resolve(videoId)
+      .then((info) => {
+        streams.set(videoId, { url: info.url, at: Date.now() });
+        swap();
+      })
+      .catch(swap);
   },
 
   /** Replaces what comes after the current song (a room re-ordering by votes). */

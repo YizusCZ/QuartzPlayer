@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -64,11 +64,14 @@ import { Marquee } from '@/components/ui/Marquee';
 import { SeekBar } from '@/components/ui/SeekBar';
 import { Sheet, SheetItem, SheetTitle } from '@/components/ui/Sheet';
 import { Txt } from '@/components/ui/Txt';
-import { CanvasView, LiveCanvasLyric } from '@/components/visualizers/CanvasView';
+import { CanvasView, LiveCanvasLyric, useCanvasState } from '@/components/visualizers/CanvasView';
 import { ScopeView } from '@/components/visualizers/ScopeView';
 import { MotionCover, prefetchYouTubeVideo, VideoStage } from '@/components/visualizers/VideoStage';
 import { HelpButton, TourTarget, useTourActive, useTourRef } from '@/components/tour/Tour';
 import { songHidden, useGame, useJam } from '@/jam/store';
+import { Gem } from '@/components/ui/Gem';
+import { PartyMode, partyBeat } from '@/components/PartyMode';
+import { confirmDeleteTrack } from '@/library/deleteTrack';
 import { LyricsView } from '@/components/visualizers/LyricsView';
 import { LedView, MirrorView, RadialView, SpectrumView } from '@/components/visualizers/SpectrumView';
 import { tierOf } from '@/library/quality';
@@ -89,7 +92,7 @@ import { SplicePhase } from '../../modules/quartz-stems';
 import { useUI } from '@/store/ui';
 import { useMedia } from '@/store/media';
 import { forgetUserFile, pick } from '@/lib/userMedia';
-import { colors, fonts, glassEdge, glassOn, radius, useAccent } from '@/theme';
+import { colors, fonts, glassEdge, glassOn, radius, useAccent, withAlpha } from '@/theme';
 
 type Mode = PlayerMode;
 const HIDE_AFTER = 4200;
@@ -226,11 +229,14 @@ function PlayerView() {
     if (!motionArt) return;
     const lib = useLibrary.getState();
     prefetchCanvas(track ?? undefined);
-    const t = setTimeout(() => prefetchCanvas(nextId ? trackById(lib, nextId) : undefined), 2500);
+    // The next song's Canvas is cut to disk ahead of time, so it starts at once.
+    const t = setTimeout(() => prefetchCanvas(nextId ? trackById(lib, nextId) : undefined, { cut: true }), 2500);
     return () => clearTimeout(t);
   }, [track?.id, nextId, motionArt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const jamCode = useJam((s) => (s.status === 'joined' ? s.code : null));
+  const jamMembers = useJam((s) => s.members);
+  const jamFaces = useMemo(() => jamMembers.filter((m) => !m.away).slice(0, 3), [jamMembers]);
   const rightRef = useTourRef('player.right');
   const stageRef = useTourRef('player.stage');
   const toolsRef = useTourRef('player.tools');
@@ -251,10 +257,25 @@ function PlayerView() {
   const chromeOpacity = useSharedValue(1);
   const [aod, setAod] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [party, setParty] = useState(false);
+  // Modo fiesta: the artwork thumps with the kick.
+  const partyThump = useAnimatedStyle(() => ({ transform: [{ scale: 1 + partyBeat.value * 0.06 }] }));
   const [scrubTo, setScrubTo] = useState<number | null>(null);
   const scrubX = useSharedValue(0);
   const scrubStart = useSharedValue(0);
   const scrubSec = useSharedValue(-1);
+
+  // No Canvas for this song: the cover instead, and back to the Canvas on the next song that has one.
+  const canvasState = useCanvasState(track);
+  const [canvasFallback, setCanvasFallback] = useState(false);
+  // Adjusted while rendering (React's pattern for state that follows other state).
+  if (mode === 'canvas' && canvasState === 'none') {
+    setMode('cover');
+    setCanvasFallback(true);
+  } else if (canvasFallback && mode === 'cover' && canvasState === 'ready') {
+    setMode('canvas');
+    setCanvasFallback(false);
+  }
 
   const immersive = mode !== 'cover';
   const fullBleedStage = mode === 'canvas' || mode === 'video';
@@ -385,6 +406,7 @@ function PlayerView() {
   const pickMode = useCallback(
     (m: Mode) => {
       setMode(m);
+      setCanvasFallback(false);
       setPrev((p) => ({ ...p, auto: true }));
       if (m !== 'cover') useSettings.getState().set({ lastVisualizer: m });
       showChrome();
@@ -505,7 +527,13 @@ function PlayerView() {
       scheduleOnRN(onSingleTap);
     });
 
-  const stageGesture = mode === 'lyrics' ? swipe : Gesture.Race(swipe, drop, Gesture.Exclusive(doubleTap, singleTap));
+  // Pocket mode: the stage's own gestures (swipe to skip, drag to close, scrub the tape)
+  // sit under the lock too, and the overlay alone does not stop native gestures.
+  const stageGesture = locked
+    ? Gesture.Manual()
+    : mode === 'lyrics'
+      ? swipe
+      : Gesture.Race(swipe, drop, Gesture.Exclusive(doubleTap, singleTap));
 
   // Scrolling page: taps and the sideways swipe on the stage, the vertical pan on the whole screen.
   const heroGesture = Gesture.Race(swipe, Gesture.Exclusive(doubleTap, singleTap));
@@ -641,9 +669,16 @@ function PlayerView() {
           accessibilityLabel={`Reproduciendo desde ${track.album}`}
         >
           {jamCode ? (
-            <View style={[styles.roomPill, { backgroundColor: colors.accent }]}>
-              <Icon name="account-group" size={12} color={colors.onAccent} />
-              <Txt style={[styles.roomPillText, { color: colors.onAccent }]}>{jamCode}</Txt>
+            <View style={[styles.roomPill, { borderColor: withAlpha(colors.accent, 0.55) }]}>
+              <View style={styles.roomFaces}>
+                {jamFaces.map((m, i) => (
+                  <View key={m.id} style={[styles.roomFace, i > 0 && { marginLeft: -6 }]}>
+                    <Gem color={m.color} size={18} />
+                  </View>
+                ))}
+              </View>
+              <Txt style={styles.roomPillText}>SALA {jamCode}</Txt>
+              <Icon name="chevron-right" size={14} color={colors.textDim} />
             </View>
           ) : (
             <Txt variant="caption" numberOfLines={1} style={styles.topContextLabel}>
@@ -786,7 +821,17 @@ function PlayerView() {
           </View>
 
           <View style={styles.titleActions}>
-            {track.source === 'youtube' ? <PlayerDownloadButton track={track} /> : null}
+            {track.source === 'youtube' ? (
+              <PlayerDownloadButton track={track} />
+            ) : (
+              <IconButton
+                icon="check-circle"
+                color={colors.accent}
+                label="En tu teléfono: tocar para eliminarla"
+                size={22}
+                onPress={() => (tap('select'), confirmDeleteTrack(track))}
+              />
+            )}
             <IconButton
               icon={fav ? 'heart' : 'heart-outline'}
               color={fav ? colors.accent : '#FFFFFF'}
@@ -970,6 +1015,17 @@ function PlayerView() {
       <Sheet visible={sheet === 'more'} onClose={() => setSheet('none')}>
         <SheetTitle sub={track.artist}>{track.title}</SheetTitle>
         <SheetItem
+          icon="party-popper"
+          label={party ? 'Salir del modo fiesta' : 'Modo fiesta'}
+          detail={party ? undefined : 'Luces que siguen el ritmo'}
+          selected={party}
+          onPress={() => {
+            setSheet('none');
+            setParty((p) => !p);
+            tap('medium');
+          }}
+        />
+        <SheetItem
           icon="email-heart-outline"
           label="Dedicar esta canción…"
           detail="Postal musical"
@@ -1121,24 +1177,6 @@ function PlayerView() {
                   {immersiveView}
                 </View>
               </View>
-              {fullBleedStage ? (
-                <>
-                  <LinearGradient
-                    pointerEvents="none"
-                    colors={['rgba(0,0,0,0.38)', 'rgba(0,0,0,0)']}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={[styles.vignette, { left: 0 }]}
-                  />
-                  <LinearGradient
-                    pointerEvents="none"
-                    colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.38)']}
-                    start={{ x: 0, y: 0.5 }}
-                    end={{ x: 1, y: 0.5 }}
-                    style={[styles.vignette, { right: 0 }]}
-                  />
-                </>
-              ) : null}
             </Animated.View>
           ) : null}
           <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.dim, stageDim]} />
@@ -1165,7 +1203,7 @@ function PlayerView() {
                         <Animated.View
                           key={track.id}
                           entering={COVER_IN}
-                          style={[styles.coverShadow, { borderRadius: coverRadius }]}
+                          style={[styles.coverShadow, { borderRadius: coverRadius }, party && partyThump]}
                         >
                           <MotionCover track={track} size={coverSize} radius={coverRadius} active={live} />
                         </Animated.View>
@@ -1219,6 +1257,7 @@ function PlayerView() {
             {chromeCatcher}
           </Animated.View>
 
+          {party ? <PartyMode /> : null}
           {sheets}
           {locked ? <LockOverlay onUnlock={() => setLocked(false)} /> : null}
         </Animated.View>
@@ -1237,16 +1276,26 @@ function PlayerView() {
           <View
             style={[
               StyleSheet.absoluteFill,
-              !fullBleedStage && {
-                paddingTop: insets.top + (cassetteMode ? 90 : 58),
-                paddingBottom: landscape
-                  ? insets.bottom + 16
-                  : Number.isFinite(zoneBottom)
-                    ? Math.max(insets.bottom + 200, height - zoneBottom - 16)
-                    : insets.bottom + 268,
-                paddingLeft: insets.left,
-                paddingRight: insets.right,
-              },
+              !fullBleedStage &&
+                (cassetteMode && !landscape
+                  ? // The cassette fills the screen; the controls float over it and fade
+                    // away while it plays (tap to bring them back).
+                    {
+                      paddingTop: insets.top + 8,
+                      paddingBottom: insets.bottom + 8,
+                      paddingLeft: insets.left,
+                      paddingRight: insets.right,
+                    }
+                  : {
+                      paddingTop: insets.top + (cassetteMode ? 90 : 58),
+                      paddingBottom: landscape
+                        ? insets.bottom + 16
+                        : Number.isFinite(zoneBottom)
+                          ? Math.max(insets.bottom + 200, height - zoneBottom - 16)
+                          : insets.bottom + 268,
+                      paddingLeft: insets.left,
+                      paddingRight: insets.right,
+                    }),
             ]}
           >
             <View ref={stageRef} style={{ flex: 1 }} onLayout={onImmersiveLayout} collapsable={false}>
@@ -1303,6 +1352,7 @@ function PlayerView() {
           {chromeCatcher}
         </Animated.View>
 
+        {party ? <PartyMode /> : null}
         {sheets}
         {locked ? <LockOverlay onUnlock={() => setLocked(false)} /> : null}
       </Animated.View>
@@ -1327,7 +1377,7 @@ function PlayerView() {
               <Animated.View
                 key={track.id}
                 entering={COVER_IN}
-                style={[styles.coverShadow, { borderRadius: coverRadius }]}
+                style={[styles.coverShadow, { borderRadius: coverRadius }, party && partyThump]}
               >
                 <MotionCover track={track} size={coverSize} radius={coverRadius} active={live} />
               </Animated.View>
@@ -1336,6 +1386,7 @@ function PlayerView() {
         </GestureDetector>
         <View style={landscape ? { flex: 1, justifyContent: 'center' } : styles.fullWidth}>{controlDeck}</View>
       </View>
+      {party ? <PartyMode /> : null}
       {sheets}
     </Animated.View>
   );
@@ -1535,25 +1586,40 @@ function LockOverlay({ onUnlock }: { onUnlock: () => void }) {
     return () => sub.remove();
   }, []);
   const fill = useAnimatedStyle(() => ({ transform: [{ scale: hold.value }], opacity: 0.4 + hold.value * 0.6 }));
+  // A native gesture: the stage underneath is handled natively too, so a plain
+  // Pressable here would never see the press.
+  const unlock = Gesture.LongPress()
+    .minDuration(700)
+    .maxDistance(40)
+    .hitSlop(12)
+    .onBegin(() => {
+      hold.set(withTiming(1, { duration: 700 }));
+    })
+    .onStart(() => {
+      scheduleOnRN(tap, 'medium');
+      scheduleOnRN(onUnlock);
+    })
+    .onFinalize(() => {
+      hold.set(withTiming(0, { duration: 150 }));
+    });
   return (
     <View style={StyleSheet.absoluteFill} onStartShouldSetResponder={() => true}>
       <View style={[styles.lockWrap, { bottom: insets.bottom + 28 }]}>
-        <Pressable
-          onPressIn={() => hold.set(withTiming(1, { duration: 700 }))}
-          onPressOut={() => hold.set(withTiming(0, { duration: 150 }))}
-          onLongPress={() => {
-            tap('medium');
-            onUnlock();
-          }}
-          delayLongPress={700}
-          style={styles.lockBtn}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Mantén pulsado para desbloquear"
-        >
-          <Animated.View style={[styles.lockFill, { backgroundColor: colors.accentSoft }, fill]} />
-          <Icon name="lock" size={24} color={colors.accent} />
-        </Pressable>
+        <GestureDetector gesture={unlock}>
+          <View
+            style={styles.lockBtn}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel="Mantén pulsado para desbloquear"
+            onAccessibilityTap={onUnlock}
+          >
+            <Animated.View style={[styles.lockFill, { backgroundColor: colors.accentSoft }, fill]} />
+            <Icon name="lock" size={24} color={colors.accent} />
+          </View>
+        </GestureDetector>
+        <Txt variant="caption" style={styles.lockHint}>
+          Modo bolsillo · mantén pulsado para desbloquear
+        </Txt>
       </View>
     </View>
   );
@@ -2239,12 +2305,17 @@ const styles = StyleSheet.create({
   roomPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    gap: 7,
+    paddingLeft: 4,
+    paddingRight: 8,
+    paddingVertical: 3,
     borderRadius: 999,
+    borderWidth: 1,
+    backgroundColor: 'rgba(10,9,12,0.55)',
   },
-  roomPillText: { fontFamily: fonts.bold, fontSize: 11, letterSpacing: 1 },
+  roomFaces: { flexDirection: 'row' },
+  roomFace: { borderRadius: 10, borderWidth: 1, borderColor: 'rgba(10,9,12,0.9)' },
+  roomPillText: { fontFamily: fonts.condensedBold, fontSize: 12.5, letterSpacing: 1.6, color: colors.text },
   fxHead: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
   fxRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16 },
   fxChip: {
@@ -2314,7 +2385,8 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: 'rgba(11,11,12,0.82)',
   },
-  lockWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  lockWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center', gap: 10 },
+  lockHint: { color: 'rgba(255,255,255,0.62)', fontSize: 12 },
   lockFill: { position: 'absolute', left: 0, top: 0, bottom: 0, right: 0, borderRadius: 32 },
   lockBtn: {
     width: 64,

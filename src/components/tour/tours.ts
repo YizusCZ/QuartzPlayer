@@ -86,14 +86,9 @@ const BOTTOM: TourStep[] = [
 export const TOURS: Record<TourId, TourStep[]> = {
   home: [
     {
-      target: 'home.tabs',
-      title: 'Dos bibliotecas',
-      body: 'Biblioteca local tiene la música de tu teléfono. YouTube Music reproduce en streaming sin guardar nada.',
-    },
-    {
-      target: 'home.search',
-      title: 'Búsqueda unificada',
-      body: 'Siempre arriba: busca al instante y alterna entre YouTube Music y tu biblioteca local sin volver a escribir.',
+      target: 'tabbar',
+      title: 'Cinco lugares',
+      body: 'Inicio, Novedades, Biblioteca, Buscar y Salas: siempre abajo, a un toque.',
     },
     {
       target: 'home.settings',
@@ -104,11 +99,6 @@ export const TOURS: Record<TourId, TourStep[]> = {
       target: 'home.playlists',
       title: 'Tus listas',
       body: 'Crea una con el botón +. Cada lista lleva un cassette como portada, que puedes cambiar por otro estilo, uno tuyo o una imagen.',
-    },
-    {
-      target: 'home.recent',
-      title: 'Escuchado recientemente',
-      body: 'Lo último que sonó, de tu teléfono y de YouTube juntos.',
     },
     {
       target: 'home.library',
@@ -122,11 +112,15 @@ export const TOURS: Record<TourId, TourStep[]> = {
     },
   ],
   youtube: [
-    { target: 'home.tabs', title: 'YouTube Music', body: 'Escucha en streaming: necesita internet y no se descarga.' },
     {
-      target: 'home.search',
-      title: 'Búsqueda unificada',
-      body: 'Busca canciones, artistas y álbumes alternando entre YouTube Music y tu biblioteca local.',
+      target: 'tabbar',
+      title: 'Cinco lugares',
+      body: 'Inicio, Novedades, Biblioteca, Buscar y Salas: siempre abajo, a un toque.',
+    },
+    {
+      target: 'home.recent',
+      title: 'Escuchado recientemente',
+      body: 'Lo último que sonó, de tu teléfono y de YouTube juntos.',
     },
     { target: 'yt.chips', title: 'Estados de ánimo', body: 'Filtra la portada por género o momento del día.' },
     {

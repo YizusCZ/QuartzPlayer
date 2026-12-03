@@ -23,7 +23,7 @@ import { tap } from '@/lib/haptics';
 import { cachedPalette, extractPalette, fallbackPalette, type RGB } from '@/lib/palette';
 import type { AudioFormat } from '@/library/types';
 import { useAlbumMotion, useArtistMedia } from '@/media/motion';
-import { colors, fonts, glassOn, radius, withAlpha } from '@/theme';
+import { colors, fonts, glassOn, miseOn, radius, withAlpha } from '@/theme';
 
 function rgbToHex([r, g, b]: RGB, scale = 1): string {
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255 * scale)));
@@ -68,7 +68,7 @@ export function useAtmosphericPalette(uri?: string) {
     const surface = rgbToHex(primary);
     const softMid = rgbToHex(softMidRgb);
     const mid = rgbToHex(midRgb);
-    const deep = glassOn ? 'rgba(12,12,16,0.88)' : '#0B0B0E';
+    const deep = glassOn ? 'rgba(12,12,16,0.88)' : miseOn ? 'rgba(6,6,7,0.9)' : '#0B0B0E';
     return { surface, softMid, mid, deep };
   }, [uri, cached, loaded]);
 }

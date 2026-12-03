@@ -23,11 +23,12 @@ import { DedicationSheet } from '@/components/DedicationSheet';
 import { TrackActions } from '@/components/TrackActions';
 import { GlobalImportSheet } from '@/components/ImportPlaylistSheet';
 import { GlassBackdrop } from '@/components/GlassBackdrop';
+import { MiseScene } from '@/components/MiseScene';
 import { UpdateSheet } from '@/components/UpdateSheet';
 import { NewPlaylistSheet } from '@/components/NewPlaylistSheet';
 import { Toast } from '@/components/Toast';
 import { TourOverlay } from '@/components/tour/Tour';
-import { colors, glassOn, useAccent } from '@/theme';
+import { colors, glassOn, miseOn, useAccent } from '@/theme';
 
 /**
  * Liquid Glass: every screen on its own backdrop, so none shows through
@@ -41,6 +42,15 @@ function glassScreen({ route, children }: { route: { name: string }; children: R
       {children}
     </View>
   );
+}
+
+/**
+ * Mise: each screen in its own projection, arriving with the dolly. The player
+ * and the room bring their own picture.
+ */
+function miseScreen({ route, children }: { route: { name: string }; children: ReactElement }) {
+  if (route.name === 'player' || route.name === 'jam') return children;
+  return <MiseScene>{children}</MiseScene>;
 }
 
 void SplashScreen.preventAutoHideAsync();
@@ -82,11 +92,13 @@ export default function RootLayout() {
         <StatusBar style="light" />
         <View style={{ flex: 1 }}>
           <Stack
-            screenLayout={glassOn ? glassScreen : undefined}
+            screenLayout={miseOn ? miseScreen : glassOn ? glassScreen : undefined}
             screenOptions={{
               headerShown: false,
               contentStyle: { backgroundColor: colors.bg },
-              animation: 'slide_from_right',
+              // Mise cuts between screens with a dissolve, not a page slide.
+              animation: miseOn ? 'fade' : 'slide_from_right',
+              animationDuration: miseOn ? 380 : undefined,
             }}
           >
             <Stack.Screen
@@ -102,9 +114,10 @@ export default function RootLayout() {
             <Stack.Screen
               name="jam"
               // Transparent like the player: dragging the room down shows the app behind it.
+              // Salas is also a place in the tab bar, so in Mise it arrives with the same dissolve.
               options={{
                 presentation: 'transparentModal',
-                animation: 'slide_from_bottom',
+                animation: miseOn ? 'fade' : 'slide_from_bottom',
                 gestureEnabled: false,
                 contentStyle: { backgroundColor: 'transparent' },
               }}

@@ -287,7 +287,8 @@ export function musicDir(): Directory {
  * Quartz's own folders in Documents: video backgrounds (an .mp4 would pass as
  * audio), covers and stickers. They are never music.
  */
-const APP_DIRS = new Set(['videos', 'covers', 'stickers', 'artwork']);
+// Quartz's own folders: never music (canvas = Canvas clips saved with downloads; models = the stem model).
+const APP_DIRS = new Set(['videos', 'covers', 'stickers', 'artwork', 'canvas', 'models']);
 
 function walk(dir: Directory, out: Candidate[], depth = 0) {
   if (depth > 6) return;

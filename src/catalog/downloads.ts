@@ -12,6 +12,7 @@ import type { Track } from '@/library/types';
 import { useLibrary } from '@/store/library';
 import { useUI } from '@/store/ui';
 import type { CatalogTrack } from './sources';
+import { saveCanvasWithDownload } from '@/media/canvasDownloads';
 
 const PARALLEL = 2;
 
@@ -111,6 +112,7 @@ async function run(t: CatalogTrack) {
     };
     useLibrary.getState().upsertTracks([track]);
     setItem(t.key, { status: 'done', trackId: track.id });
+    void saveCanvasWithDownload(track);
   } catch (e) {
     try {
       if (file.exists) file.delete();
