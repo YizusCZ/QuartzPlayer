@@ -296,13 +296,7 @@ bash scripts/build-stems.sh               # compila quartz-stems (ONNX + DSP)
 
 ## Licencia y créditos
 
-**Copyright © 2026 YizusTC (Jesús Rafael Tapia Camargo).** Todos los derechos reservados.  
-Licencia propietaria con código visible para consulta y estudio personal. No está permitido copiar, modificar, distribuir ni reutilizar el software sin autorización previa por escrito. Consulta los términos completos en [LICENSE](LICENSE).
-
-- **Letras sincronizadas:** [LRCLIB](https://lrclib.net)
-- **Música libre:** [Jamendo](https://www.jamendo.com) e [Internet Archive](https://archive.org)
-- **Portadas animadas y catálogos:** Apple Music / iTunes & YouTube Music
-- **Iconos de efectos en Discord:** [Twemoji](https://github.com/jdecked/twemoji) (CC-BY 4.0)
+Proyecto de código abierto, puedes hacer fork y aportar a este pequeño proyecto.
 
 <p align="center">
   <img src="assets/images/thanks-cat.png" alt="Gato con audífonos" width="210" /><br />
