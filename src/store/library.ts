@@ -13,6 +13,8 @@ export type Playlist = {
   cover?: string;
   /** Cassette style for the default cover; picked from the id when unset. */
   skin?: CassetteSkinId;
+  /** Lista guardada desde YouTube Music (comunidad, artista, mix): su id para no duplicarla. */
+  sourceId?: string;
 };
 export type PlayStat = { count: number; last: number };
 
@@ -39,6 +41,10 @@ type Library = {
   deletePlaylist: (id: string) => void;
   addToPlaylist: (id: string, trackIds: string[]) => void;
   removeFromPlaylist: (id: string, index: number) => void;
+  /** Mueve la canción de la posición `from` a `to` dentro de la lista. */
+  movePlaylistTrack: (id: string, from: number, to: number) => void;
+  /** Guarda una lista de YouTube Music en tu biblioteca (o la actualiza si ya estaba). */
+  saveRemotePlaylist: (sourceId: string, name: string, trackIds: string[], cover?: string) => string;
   updatePlaylist: (id: string, patch: Partial<Pick<Playlist, 'cover' | 'skin'>>) => void;
   /** Your own cover for some songs (an album, say); null restores the original. */
   setCustomArtwork: (ids: string[], uri: string | null) => void;
@@ -66,7 +72,7 @@ function pruneRemote(remote: Record<string, Track>, s: Pick<Library, 'favorites'
 
 export const useLibrary = create<Library>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       tracks: {},
       remote: {},
       favorites: {},
@@ -133,6 +139,30 @@ export const useLibrary = create<Library>()(
             p.id === id ? { ...p, trackIds: p.trackIds.filter((_, i) => i !== index) } : p,
           ),
         })),
+      movePlaylistTrack: (id, from, to) =>
+        set((s) => ({
+          playlists: s.playlists.map((p) => {
+            if (p.id !== id || from === to || from < 0 || from >= p.trackIds.length) return p;
+            const trackIds = [...p.trackIds];
+            const [moved] = trackIds.splice(from, 1);
+            trackIds.splice(Math.max(0, Math.min(to, trackIds.length)), 0, moved);
+            return { ...p, trackIds };
+          }),
+        })),
+      saveRemotePlaylist: (sourceId, name, trackIds, cover) => {
+        const existing = get().playlists.find((p) => p.sourceId === sourceId);
+        if (existing) {
+          set((s) => ({
+            playlists: s.playlists.map((p) => (p.id === existing.id ? { ...p, trackIds } : p)),
+          }));
+          return existing.id;
+        }
+        const id = `pl_${Date.now().toString(36)}`;
+        set((s) => ({
+          playlists: [...s.playlists, { id, name, trackIds, createdAt: Date.now(), sourceId, cover }],
+        }));
+        return id;
+      },
       updatePlaylist: (id, patch) =>
         set((s) => ({ playlists: s.playlists.map((p) => (p.id === id ? { ...p, ...patch } : p)) })),
       setCustomArtwork: (ids, uri) =>

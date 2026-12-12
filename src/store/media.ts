@@ -72,6 +72,15 @@ export const useMedia = create<Media>()(
       setArtist: (key, media) => set((s) => ({ artists: { ...(s.artists ?? {}), [key]: { media, at: Date.now() } } })),
       clearMotion: () => set({ motion: {}, artists: {} }),
     }),
-    { name: 'quartz.media', storage: persistStorage() },
+    {
+      name: 'quartz.media',
+      storage: persistStorage(),
+      version: 1,
+      // v1: las fotos de artista ya no toman el primer resultado de iTunes; se buscan de nuevo.
+      migrate: (persisted, version) => {
+        const s = (persisted ?? {}) as Partial<Media>;
+        return (version < 1 ? { ...s, artists: {} } : s) as Media;
+      },
+    },
   ),
 );

@@ -9,7 +9,7 @@ export type Lyrics =
   | { kind: 'instrumental'; source: LyricsSource }
   /** `failed`: the lookup could not be done (no network, service overloaded), not "this song has none". */
   | { kind: 'none'; failed?: boolean };
-export type LyricsSource = 'embedded' | 'file' | 'lrclib' | 'youtube';
+export type LyricsSource = 'embedded' | 'file' | 'lrclib' | 'lyricsplus' | 'youtube';
 
 const LINE_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
@@ -93,4 +93,14 @@ export function lineAt(lines: LyricLine[], t: number): number {
     } else hi = mid - 1;
   }
   return ans;
+}
+
+/** "[mm:ss.xx]" / "<mm:ss.xx>" a partir de milisegundos. */
+export function lrcStamp(ms: number, open = '[', close = ']'): string {
+  const total = Math.max(0, Math.round(ms / 10));
+  const cs = total % 100;
+  const sec = Math.floor(total / 100) % 60;
+  const min = Math.floor(total / 6000);
+  const p = (n: number) => n.toString().padStart(2, '0');
+  return `${open}${p(min)}:${p(sec)}.${p(cs)}${close}`;
 }

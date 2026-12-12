@@ -45,7 +45,9 @@ export function goTab(id: TabId, from: string) {
   const tab = TABS.find((t) => t.id === id);
   if (!tab || tab.path === from) return;
   // Buscar opened from here is the place itself, not a search over another screen.
-  const href = (id === 'search' ? { pathname: tab.path, params: { tab: '1' } } : tab.path) as Href;
+  // Buscar and Salas are stack screens: `tab` also tells the stack to show them with no transition,
+  // the same instant cut as between the other three places, whatever the app style.
+  const href = (KEPT.has(tab.path) ? tab.path : { pathname: tab.path, params: { tab: '1' } }) as Href;
   if (KEPT.has(tab.path)) {
     // Between kept tabs: just show it. From Buscar / Salas: back down to the tabs, then that one.
     if (KEPT.has(from)) router.navigate(href);

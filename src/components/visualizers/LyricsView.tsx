@@ -24,7 +24,7 @@ import { usePlaybackClock } from '@/audio/clock';
 import { Player, transport } from '@/audio/engine';
 import type { Track } from '@/library/types';
 import { loadLyrics } from '@/lyrics/loader';
-import type { LyricLine, LyricWord, Lyrics } from '@/lyrics/lrc';
+import { type LyricLine, type LyricWord, type Lyrics } from '@/lyrics/lrc';
 import { tap } from '@/lib/haptics';
 import { useSettings } from '@/store/settings';
 import { colors, fonts } from '@/theme';
@@ -97,7 +97,7 @@ export function LyricsView({ track, width, height }: Props) {
             {lyrics.failed
               ? 'El servicio de letras no respondió o no hay conexión. Se volverá a intentar al abrir la canción otra vez.'
               : online
-                ? 'No está incrustada en el archivo ni disponible en LRCLIB. También puedes poner un .lrc con el mismo nombre junto al archivo.'
+                ? 'No está incrustada en el archivo ni disponible en LRCLIB ni LyricsPlus. También puedes poner un .lrc con el mismo nombre junto al archivo.'
                 : 'Activa “Buscar letras en internet” en Ajustes o añade un archivo .lrc junto a la canción.'}
           </Txt>
         </View>

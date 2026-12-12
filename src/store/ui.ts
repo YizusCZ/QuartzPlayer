@@ -30,6 +30,10 @@ type UI = {
   coverFor: string | null;
   /** Track whose "Dedicar canción" sheet is open. */
   dedicateFor: string | null;
+  /** Track whose "Corregir datos (MusicBrainz)" sheet is open. */
+  fixTagsFor: string | null;
+  /** Track whose "Compartir" (enlace y QR) sheet is open. */
+  shareFor: string | null;
   toast: string | null;
   /** Open confirmation dialog. */
   confirm: ConfirmRequest | null;
@@ -37,6 +41,8 @@ type UI = {
   closeConfirm: () => void;
   openCover: (id: string | null) => void;
   openDedicate: (id: string | null) => void;
+  openFixTags: (id: string | null) => void;
+  openShare: (id: string | null) => void;
   openNewPlaylist: (ids?: string[]) => void;
   openImport: (open?: boolean) => void;
   openActions: (id: string, ctx?: { playlistId: string; index: number }) => void;
@@ -55,12 +61,16 @@ export const useUI = create<UI>()((set) => ({
   importOpen: false,
   coverFor: null,
   dedicateFor: null,
+  fixTagsFor: null,
+  shareFor: null,
   toast: null,
   confirm: null,
   askConfirm: (confirm) => set({ confirm }),
   closeConfirm: () => set({ confirm: null }),
   openCover: (coverFor) => set({ coverFor }),
   openDedicate: (dedicateFor) => set({ actionsFor: null, dedicateFor }),
+  openFixTags: (fixTagsFor) => set({ actionsFor: null, fixTagsFor }),
+  openShare: (shareFor) => set({ actionsFor: null, shareFor }),
   openNewPlaylist: (ids = []) => set({ actionsFor: null, addToPlaylist: null, newPlaylist: ids }),
   openImport: (importOpen = true) => set({ actionsFor: null, importOpen }),
   openActions: (id, ctx) => set({ actionsFor: id, actionsCtx: ctx ?? null }),

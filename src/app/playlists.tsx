@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
+import { exportPlaylistsCsv } from '@/lib/playlistCsv';
 import { Alert, FlatList, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { Player } from '@/audio/engine';
 import { ImportBanner } from '@/components/ImportPlaylistSheet';
+import { FavoritesCover } from '@/components/FavoritesCover';
 import { MiniPlayer, MINI_PLAYER_HEIGHT } from '@/components/MiniPlayer';
 import { PlaylistCover, playlistSkin } from '@/components/cassette/PlaylistCover';
 import { getSkin, useSkinList } from '@/components/cassette/customSkins';
@@ -37,6 +39,8 @@ export default function Playlists() {
   const skinList = useSkinList();
 
   const ids = (p: Playlist) => p.trackIds.filter((id) => tracks[id]);
+  const favorites = useLibrary((s) => s.favorites);
+  const favIds = useMemo(() => Object.keys(favorites).filter((id) => tracks[id]), [favorites, tracks]);
 
   const play = (p: Playlist, shuffle = false) => {
     const list = ids(p);
@@ -49,7 +53,7 @@ export default function Playlists() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <ScreenHeader title="Listas" subtitle={`${playlists.length}`} />
+      <ScreenHeader title="Listas" subtitle={`${playlists.length + 1}`} />
       <Pressable
         onPress={() => useUI.getState().openNewPlaylist()}
         style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: colors.surface2 }]}
@@ -65,6 +69,32 @@ export default function Playlists() {
         data={playlists}
         keyExtractor={(p) => p.id}
         contentContainerStyle={{ paddingBottom: MINI_PLAYER_HEIGHT + 60 }}
+        ListHeaderComponent={
+          <Pressable
+            onPress={() => router.push({ pathname: '/songs', params: { filter: 'favorites', title: 'Favoritas' } })}
+            style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface2 }]}
+            accessibilityRole="button"
+            accessibilityLabel={`Favoritas, ${songs(favIds.length)}, lista fijada`}
+          >
+            <FavoritesCover size={56} radius={8} />
+            <View style={{ flex: 1 }}>
+              <Txt variant="bodyStrong" numberOfLines={1}>
+                Favoritas
+              </Txt>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Icon name="pin" size={13} color={colors.accent} />
+                <Txt variant="caption">{songs(favIds.length)}</Txt>
+              </View>
+            </View>
+            <IconButton
+              icon="play"
+              size={24}
+              filled
+              label="Reproducir Favoritas"
+              onPress={() => (favIds.length ? startList(favIds, false) : showToast('Aún no tienes favoritas'))}
+            />
+          </Pressable>
+        }
         ListEmptyComponent={
           <View style={styles.empty}>
             <Icon name="playlist-music" size={48} color={colors.textMute} />
@@ -162,6 +192,16 @@ export default function Playlists() {
                 }}
               />
             )}
+            <SheetItem
+              icon="file-delimited-outline"
+              label="Exportar a CSV"
+              detail="Para hojas de cálculo u otros servicios"
+              onPress={() => {
+                const p = menu;
+                setMenu(null);
+                void exportPlaylistsCsv([p]);
+              }}
+            />
             <SheetItem
               icon="pencil-outline"
               label="Renombrar"

@@ -103,6 +103,47 @@ class AudioDspModule : Module() {
       }
     }
 
+    // Engine options of the expo-audio patch, also reached by reflection.
+    Function("configureEngine") { floatOutput: Boolean, buffer: Int ->
+      try {
+        Class.forName("expo.modules.audio.QuartzFx")
+          .getMethod("configureEngine", Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+          .invoke(null, floatOutput, buffer)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    Function("setMono") { on: Boolean ->
+      try {
+        Class.forName("expo.modules.audio.QuartzFx")
+          .getMethod("setMonoMix", Boolean::class.javaPrimitiveType)
+          .invoke(null, on)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    // Live ExoPlayer options: skip silent stretches, pause when headphones are unplugged.
+    AsyncFunction("setPlayerOptions") { player: SharedObject, skipSilence: Boolean, pauseOnUnplug: Boolean ->
+      val exo = (player as? SharedRef<*>)?.ref ?: return@AsyncFunction false
+      var ok = true
+      try {
+        exo.javaClass.getMethod("setSkipSilenceEnabled", Boolean::class.javaPrimitiveType).invoke(exo, skipSilence)
+      } catch (_: Throwable) {
+        ok = false
+      }
+      try {
+        exo.javaClass.getMethod("setHandleAudioBecomingNoisy", Boolean::class.javaPrimitiveType)
+          .invoke(exo, pauseOnUnplug)
+      } catch (_: Throwable) {
+        ok = false
+      }
+      ok
+    }.runOnQueue(Queues.MAIN)
+
     OnDestroy {
       dp?.release()
       dp = null

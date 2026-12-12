@@ -16,6 +16,11 @@ AppState.addEventListener('change', (state) => {
   if (state !== 'active') flushers.forEach((f) => f());
 });
 
+/** Writes every pending change now (before restarting the app, for instance). */
+export function flushPersisted() {
+  flushers.forEach((f) => f());
+}
+
 export function persistStorage<T>(): PersistStorage<T> {
   const last = new Map<string, string>();
   const pending = new Map<string, StorageValue<T>>();

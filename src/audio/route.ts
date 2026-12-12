@@ -43,6 +43,7 @@ export function startAudioRoute() {
   };
   AudioRouteModule.addListener(update);
   update(AudioRouteModule.getCurrent());
+  void import('./bitPerfect').then((m) => m.startBitPerfect());
 }
 
 const EARBUDS = /airpods(?! max)|buds|pods|earbud|tws|wf-|free ?buds|in-?ear|nothing ear|pixel buds/i;
@@ -111,4 +112,49 @@ export function routeFormat(r: AudioRoute): string {
   const rate = r.codecSampleRate ?? r.sampleRate;
   if (rate) parts.push(khz(rate));
   return parts.join(' · ');
+}
+
+/** Bluetooth codecs that can carry more than CD quality. */
+const HI_RES_CODECS = /^(LDAC|aptX HD|aptX Adaptive|aptX Lossless|LHDC)$/i;
+
+/**
+ * Whether this output really plays beyond CD quality (more than 48 kHz or more
+ * than 16 bits reaching the ear). The phone's speaker and earpiece never do,
+ * even though their mixer takes 32-bit float. Over Bluetooth it depends on the
+ * negotiated codec: LDAC at 44.1 kHz / 16 bits is not Hi-Res, aptX HD at 24 bits is.
+ */
+export function routeHiRes(r: AudioRoute | null): boolean {
+  if (!r) return false;
+  switch (r.kind) {
+    case 'speaker':
+    case 'hearing':
+    case 'airplay':
+    case 'car':
+      return false;
+    case 'bluetooth':
+    case 'ble':
+      if (!r.codec || !HI_RES_CODECS.test(r.codec)) return false;
+      return (r.codecSampleRate ?? 0) > 48000 || (r.codecBitDepth ?? 0) >= 24;
+    default: {
+      const maxRate = Math.max(0, ...r.supportedRates);
+      const deep = r.encodings.some((e) => /24-bit|32-bit/.test(e));
+      return maxRate > 48000 || deep;
+    }
+  }
+}
+
+/** One line on the quality an output reaches, for the engine screen. */
+export function routeQualityNote(r: AudioRoute): string | null {
+  if (r.kind === 'speaker')
+    return 'El altavoz reproduce como máximo a 48 kHz; para Hi-Res usa un DAC USB o auriculares LDAC.';
+  if (r.kind === 'bluetooth' || r.kind === 'ble') {
+    if (r.needsPermission) return 'Permite el acceso a dispositivos cercanos para ver el códec de tus auriculares.';
+    if (!r.codec) return 'Android no muestra el códec de estos auriculares.';
+    if (routeHiRes(r))
+      return `${r.codec} en alta resolución: más detalle que un CD, aunque se comprime para transmitirse.`;
+    if (HI_RES_CODECS.test(r.codec))
+      return `${r.codec} está en modo estándar. En Opciones de desarrollador puedes subir la calidad de LDAC a 96 kHz o 24 bits.`;
+    return `${r.codec} comprime el audio por debajo de la calidad de CD. Para Hi-Res, usa auriculares con LDAC o aptX HD, o cable.`;
+  }
+  return null;
 }

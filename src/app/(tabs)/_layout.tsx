@@ -15,7 +15,8 @@ export default function TabsLayout() {
       detachInactiveScreens={false}
       screenOptions={{
         headerShown: false,
-        animation: 'fade',
+        // Instant: the fade between two live tabs dropped a quarter of its frames.
+        animation: 'none',
         lazy: true,
         // A hidden tab stops rendering until you come back.
         freezeOnBlur: true,

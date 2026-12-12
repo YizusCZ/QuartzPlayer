@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { SoftBlur } from '@/components/ui/SoftBlur';
 import { ActivityIndicator, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
@@ -27,12 +28,7 @@ import { colors, fonts, glassOn, miseOn, radius, withAlpha } from '@/theme';
 
 function rgbToHex([r, g, b]: RGB, scale = 1): string {
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255 * scale)));
-  return (
-    '#' +
-    [clamp(r), clamp(g), clamp(b)]
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('')
-  );
+  return '#' + [clamp(r), clamp(g), clamp(b)].map((n) => n.toString(16).padStart(2, '0')).join('');
 }
 
 function blendRgb(a: RGB, b: RGB, t: number): RGB {
@@ -207,21 +203,50 @@ export function HeroCircleIcon({
   );
 }
 
-function CircularTransport({
+function SideAction({ action }: { action: HeroSecondaryAction }) {
+  return (
+    <Pressable
+      onPress={() => {
+        if (action.busy) return;
+        tap('select');
+        action.onPress();
+      }}
+      style={({ pressed }) => [
+        styles.sideCircle,
+        action.active && { backgroundColor: 'rgba(255,255,255,0.28)', borderColor: 'rgba(255,255,255,0.38)' },
+        pressed && { backgroundColor: 'rgba(255,255,255,0.26)', transform: [{ scale: 0.95 }] },
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={action.label}
+    >
+      {action.busy ? (
+        <ActivityIndicator size="small" color="#FFFFFF" />
+      ) : (
+        <Icon name={action.icon} size={21} color={action.active ? colors.accent : '#FFFFFF'} />
+      )}
+    </Pressable>
+  );
+}
+
+/** Shuffle, a big play and an extra action (and optionally one more on the left), as on album pages. */
+export function CircularTransport({
   playing,
   disabled,
   onPlay,
   onShuffle,
   secondary,
+  leading,
 }: {
   playing?: boolean;
   disabled?: boolean;
   onPlay: () => void;
   onShuffle: () => void;
   secondary?: HeroSecondaryAction;
+  leading?: HeroSecondaryAction;
 }) {
   return (
     <View style={styles.transportRow}>
+      {leading ? <SideAction action={leading} /> : null}
       <Pressable
         onPress={() => {
           tap('select');
@@ -332,11 +357,7 @@ export function FeaturedReleaseCard({ item }: { item: FeaturedReleaseProps }) {
           {item.busy ? (
             <ActivityIndicator size="small" color="#FFFFFF" />
           ) : (
-            <Icon
-              name={item.done ? 'check' : (item.actionIcon ?? 'plus')}
-              size={20}
-              color="#FFFFFF"
-            />
+            <Icon name={item.done ? 'check' : (item.actionIcon ?? 'plus')} size={20} color="#FFFFFF" />
           )}
         </Pressable>
       ) : (
@@ -421,11 +442,7 @@ export function ArtistCinematicHeader({
         </Animated.View>
 
         {/* Subtle top scrim only under status bar */}
-        <LinearGradient
-          pointerEvents="none"
-          colors={['rgba(0,0,0,0.34)', 'rgba(0,0,0,0)']}
-          style={styles.topScrim}
-        />
+        <LinearGradient pointerEvents="none" colors={['rgba(0,0,0,0.34)', 'rgba(0,0,0,0)']} style={styles.topScrim} />
 
         {/* Pure feather-smooth bottom dissolve — no hard rectangular box over the artist */}
         <LinearGradient
@@ -540,12 +557,7 @@ export function AlbumMotionHeader({
       <View style={[styles.squareAlbumTop, { paddingTop: insets.top + 54 }]}>
         {coverUri ? (
           <Animated.View style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, parallax]} pointerEvents="none">
-            <Image
-              source={{ uri: coverUri }}
-              style={[StyleSheet.absoluteFill, { opacity: 0.44, transform: [{ scale: 1.28 }] }]}
-              contentFit="cover"
-              blurRadius={38}
-            />
+            <SoftBlur uri={coverUri} opacity={0.44} transition={0} />
             <LinearGradient
               colors={['rgba(0,0,0,0.22)', withAlpha(surfaceColor, 0.72), surfaceColor]}
               locations={[0, 0.68, 1]}
@@ -600,12 +612,7 @@ export function AlbumMotionHeader({
       <View style={styles.controlsSection}>
         <LinearGradient
           pointerEvents="none"
-          colors={[
-            surfaceColor,
-            withAlpha(surfaceColor, 0.78),
-            withAlpha(surfaceColor, 0.36),
-            'rgba(0,0,0,0)',
-          ]}
+          colors={[surfaceColor, withAlpha(surfaceColor, 0.78), withAlpha(surfaceColor, 0.36), 'rgba(0,0,0,0)']}
           locations={[0, 0.25, 0.65, 1]}
           style={styles.seamlessSkirt}
         />

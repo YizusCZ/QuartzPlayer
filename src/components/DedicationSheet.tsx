@@ -1,13 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  Share,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Share, StyleSheet, TextInput, View } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
@@ -34,12 +26,7 @@ import { Txt } from '@/components/ui/Txt';
 import { tap } from '@/lib/haptics';
 import { formatTime, type Track } from '@/library/types';
 import { loadLyrics } from '@/lyrics/loader';
-import {
-  snapshotTrackForDedication,
-  useDedications,
-  type Dedication,
-  type DedicationStyle,
-} from '@/store/dedications';
+import { snapshotTrackForDedication, useDedications, type Dedication, type DedicationStyle } from '@/store/dedications';
 import { trackById, useLibrary } from '@/store/library';
 import { useUI } from '@/store/ui';
 import { colors, fonts, radius, useAccent, withAlpha } from '@/theme';
@@ -141,7 +128,12 @@ export function DedicationCardPreview({ item }: { item: DraftDedication }) {
       />
 
       <View style={styles.cardTopMeta}>
-        <View style={[styles.toPill, { backgroundColor: withAlpha(item.accent, 0.2), borderColor: withAlpha(item.accent, 0.45) }]}>
+        <View
+          style={[
+            styles.toPill,
+            { backgroundColor: withAlpha(item.accent, 0.2), borderColor: withAlpha(item.accent, 0.45) },
+          ]}
+        >
           <Icon name="heart" size={12} color={item.accent} />
           <Txt numberOfLines={1} style={[styles.toPillText, { color: '#FFFFFF' }]}>
             Para {toLabel}
@@ -295,13 +287,7 @@ export async function shareDedicationCard(item: DraftDedication): Promise<void> 
             color={isCassette ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.06)'}
           />
 
-          <SkiaText
-            x={68}
-            y={104}
-            text={`PARA: ${toLabel.toUpperCase()}`}
-            font={smallFont}
-            color={item.accent}
-          />
+          <SkiaText x={68} y={104} text={`PARA: ${toLabel.toUpperCase()}`} font={smallFont} color={item.accent} />
           {item.timestampSec != null ? (
             <SkiaText
               x={W - 230}
@@ -345,13 +331,7 @@ export async function shareDedicationCard(item: DraftDedication): Promise<void> 
           ) : null}
 
           {item.from?.trim() ? (
-            <SkiaText
-              x={68}
-              y={H - 118}
-              text={`Con cariño, ${item.from.trim()}`}
-              font={artistFont}
-              color={fg}
-            />
+            <SkiaText x={68} y={H - 118} text={`Con cariño, ${item.from.trim()}`} font={artistFont} color={fg} />
           ) : null}
           <SkiaText x={68} y={H - 72} text="QUARTZ MUSIC" font={brandFont} color={item.accent} />
         </Group>
@@ -459,10 +439,7 @@ function DedicationComposer({ track, onClose }: { track: Track; onClose: () => v
                 tap('select');
                 setStyle(opt.id);
               }}
-              style={[
-                styles.styleChip,
-                active && { backgroundColor: colors.accentSoft, borderColor: colors.accent },
-              ]}
+              style={[styles.styleChip, active && { backgroundColor: colors.accentSoft, borderColor: colors.accent }]}
               accessibilityRole="radio"
               accessibilityState={{ checked: active }}
             >
@@ -582,7 +559,14 @@ function DedicationComposer({ track, onClose }: { track: Track; onClose: () => v
       </View>
 
       {showLyricPicker && lyricLines.length > 0 ? (
-        <View style={styles.lyricPickerBox}>
+        // Its own scroll inside a fixed-height box: the verses used to spill over the buttons below.
+        <ScrollView
+          style={styles.lyricPickerBox}
+          contentContainerStyle={{ padding: 6, gap: 2 }}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator
+        >
           {selectedLyric ? (
             <Pressable
               onPress={() => {
@@ -614,7 +598,7 @@ function DedicationComposer({ track, onClose }: { track: Track; onClose: () => v
               </Pressable>
             );
           })}
-        </View>
+        </ScrollView>
       ) : null}
 
       {/* Actions */}
@@ -931,13 +915,12 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.12)',
   },
   lyricPickerBox: {
-    maxHeight: 150,
+    maxHeight: 220,
+    flexGrow: 0,
     borderRadius: 12,
-    padding: 6,
     backgroundColor: 'rgba(255,255,255,0.05)',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.14)',
-    gap: 2,
   },
   lyricOption: {
     paddingHorizontal: 10,

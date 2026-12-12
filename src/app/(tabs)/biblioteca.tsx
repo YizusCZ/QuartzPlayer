@@ -18,6 +18,7 @@ import { groupTracks, totalDuration, type Group } from '@/library/selectors';
 import type { Track } from '@/library/types';
 import { DownloadsButton } from '@/components/DownloadsSheet';
 import { BottomDock, useDockInset } from '@/components/TabBar';
+import { FavoritesCover } from '@/components/FavoritesCover';
 import { HelpButton, TourTarget, useTourRef, useTourScroll } from '@/components/tour/Tour';
 import { Artwork } from '@/components/ui/Artwork';
 import { PlaylistCover } from '@/components/cassette/PlaylistCover';
@@ -83,6 +84,10 @@ export default function Biblioteca() {
   const scan = useScan();
   const showToast = useUI((s) => s.showToast);
   const dedicationsCount = useDedications((s) => s.items.length);
+  const favCount = useMemo(
+    () => Object.keys(favorites).filter((id) => tracksMap[id] ?? remote[id]).length,
+    [favorites, tracksMap, remote],
+  );
 
   const tracks = useMemo(() => Object.values(tracksMap), [tracksMap]);
   // Grouping the whole library is the expensive part: only when the songs change, not on every play.
@@ -121,7 +126,17 @@ export default function Biblioteca() {
         Biblioteca
       </Txt>
       <View style={styles.headerIcons}>
-        <DownloadsButton />
+        <TourTarget id="lib.files" style={styles.headerIcons}>
+          <IconButton icon="tray-arrow-down" label="Importar archivos" onPress={() => void onImport()} />
+          <IconButton
+            icon={scan.running ? 'progress-clock' : 'refresh'}
+            label="Buscar música en el teléfono"
+            onPress={() => void scanLibrary({ manual: true })}
+          />
+        </TourTarget>
+        <TourTarget id="lib.downloads">
+          <DownloadsButton />
+        </TourTarget>
         <HelpButton tour="home" />
         <TourTarget id="home.settings">
           <IconButton icon="cog-outline" label="Ajustes" onPress={() => router.push('/settings')} />
@@ -146,6 +161,32 @@ export default function Biblioteca() {
 
           {tracks.length ? (
             <>
+              {/* ── accesos rápidos ── */}
+              <TourTarget id="lib.chips">
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+                  <Chip icon="shuffle-variant" label="Aleatorio" onPress={shuffleAll} strong />
+                  <Chip
+                    icon="history"
+                    label="Recientes"
+                    onPress={() =>
+                      router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })
+                    }
+                  />
+                  <Chip
+                    icon="fire"
+                    label="Más escuchadas"
+                    onPress={() =>
+                      router.push({ pathname: '/songs', params: { filter: 'top', title: 'Más escuchadas' } })
+                    }
+                  />
+                  <Chip
+                    icon="email-heart-outline"
+                    label={dedicationsCount > 0 ? `Dedicatorias · ${dedicationsCount}` : 'Dedicatorias'}
+                    onPress={() => router.push('/dedications')}
+                  />
+                </ScrollView>
+              </TourTarget>
+
               {/* ── recently added ── */}
               <SectionHead
                 title="Agregadas recientemente"
@@ -189,6 +230,25 @@ export default function Biblioteca() {
                     contentContainerStyle={styles.carousel}
                     ListHeaderComponent={
                       <View style={{ flexDirection: 'row', gap: 12 }}>
+                        <Pressable
+                          style={{ width: 138 }}
+                          onPress={() =>
+                            router.push({ pathname: '/songs', params: { filter: 'favorites', title: 'Favoritas' } })
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`Favoritas, ${favCount} canciones, lista fijada`}
+                        >
+                          <FavoritesCover size={138} radius={radius.md} />
+                          <Txt variant="bodyStrong" numberOfLines={1} style={{ marginTop: 8 }}>
+                            Favoritas
+                          </Txt>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <Icon name="pin" size={13} color={colors.accent} />
+                            <Txt variant="caption" numberOfLines={1}>
+                              {favCount} {favCount === 1 ? 'canción' : 'canciones'}
+                            </Txt>
+                          </View>
+                        </Pressable>
                         <Pressable
                           style={{ width: 138 }}
                           onPress={() => useUI.getState().openNewPlaylist()}
@@ -281,36 +341,6 @@ export default function Biblioteca() {
                 </>
               ) : null}
 
-              {/* ── quick filters ── */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-                <Chip icon="shuffle-variant" label="Aleatorio" onPress={shuffleAll} strong />
-                <Chip icon="download-circle-outline" label="Música libre" onPress={() => router.push('/discover')} />
-                <Chip
-                  icon="heart"
-                  label={`Favoritas · ${Object.keys(favorites).length}`}
-                  onPress={() =>
-                    router.push({ pathname: '/songs', params: { filter: 'favorites', title: 'Favoritas' } })
-                  }
-                />
-                <Chip
-                  icon="email-heart-outline"
-                  label={dedicationsCount > 0 ? `Dedicatorias · ${dedicationsCount}` : 'Dedicatorias'}
-                  onPress={() => router.push('/dedications')}
-                />
-                <Chip
-                  icon="history"
-                  label="Recientes"
-                  onPress={() => router.push({ pathname: '/songs', params: { filter: 'recent', title: 'Recientes' } })}
-                />
-                <Chip
-                  icon="fire"
-                  label="Más escuchadas"
-                  onPress={() =>
-                    router.push({ pathname: '/songs', params: { filter: 'top', title: 'Más escuchadas' } })
-                  }
-                />
-              </ScrollView>
-
               {/* ── library ── */}
               <SectionHead title="Biblioteca" />
               <View ref={libraryRef} collapsable={false} style={styles.listCard}>
@@ -349,14 +379,6 @@ export default function Biblioteca() {
                 <Txt variant="mono" style={{ textAlign: 'center' }}>
                   {tracks.length} canciones · {data.hours.toFixed(1)} h
                 </Txt>
-                <View style={styles.footerActions}>
-                  <FooterButton icon="tray-arrow-down" label="Importar" onPress={onImport} />
-                  <FooterButton
-                    icon="refresh"
-                    label="Buscar música"
-                    onPress={() => void scanLibrary({ manual: true })}
-                  />
-                </View>
               </View>
             </>
           ) : (
@@ -376,9 +398,7 @@ function HomeAlbumCard({ item }: { item: Group }) {
   const motion = useAlbumMotion(first?.albumArtist ?? first?.artist, item.title);
   const hasMotion = !!(motion?.tall || motion?.square);
   const coverUri =
-    item.artwork && !/i\.ytimg\.com/.test(item.artwork)
-      ? item.artwork
-      : (motion?.artwork ?? item.artwork);
+    item.artwork && !/i\.ytimg\.com/.test(item.artwork) ? item.artwork : (motion?.artwork ?? item.artwork);
 
   return (
     <Pressable
@@ -515,19 +535,6 @@ function Chip({
   );
 }
 
-function FooterButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.footerBtn, pressed && { opacity: 0.6 }]}
-      accessibilityRole="button"
-    >
-      <Icon name={icon} size={18} color={colors.textDim} />
-      <Txt variant="caption">{label}</Txt>
-    </Pressable>
-  );
-}
-
 function EmptyLibrary({ scanning, message, onImport }: { scanning: boolean; message?: string; onImport: () => void }) {
   return (
     <View style={styles.empty}>
@@ -577,6 +584,24 @@ function EmptyLibrary({ scanning, message, onImport }: { scanning: boolean; mess
 }
 
 const styles = StyleSheet.create({
+  bigCards: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 4 },
+  bigCard: {
+    flex: 1,
+    gap: 4,
+    padding: 14,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
+  bigCardIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, marginBottom: 14 },
   logo: { width: 30, height: 36, flexShrink: 0 },
   wordmark: { flex: 1, minWidth: 0, fontFamily: fonts.brand, fontSize: 19, color: colors.text, letterSpacing: 2 },

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, Share, StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useAudioTwins } from '@/youtube/twins';
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated';
 import { Player } from '@/audio/engine';
 import {
@@ -35,15 +36,7 @@ import { currentTrackId, usePlayer } from '@/store/player';
 import { useUI } from '@/store/ui';
 import { colors, fonts, useAccent } from '@/theme';
 import { isSong, openCollection, playYt, SectionView, SongRow } from '@/youtube/components';
-import {
-  audioTwin,
-  browse,
-  search as ytSearch,
-  toTrack,
-  type YtCollection,
-  type YtPage,
-  type YtSong,
-} from '@/youtube/music';
+import { browse, search as ytSearch, toTrack, type YtCollection, type YtPage, type YtSong } from '@/youtube/music';
 
 async function resolveAndBrowse(
   rawId: string,
@@ -132,37 +125,22 @@ function useDownloadBatch(songs: YtSong[], tracksMap: Record<string, any>, album
   return { status, allDone, isBusy, trigger };
 }
 
-function DownloadAllPill({
-  status,
-  allDone,
-  isBusy,
-  onPress,
-}: {
-  status: { done: number; busy: number; total: number };
-  allDone: boolean;
-  isBusy: boolean;
-  onPress: () => void;
-}) {
-  if (!status.total) return null;
+/** Guarda una lista o un álbum de YouTube Music como lista de tu biblioteca. */
+function SaveListPill({ saved, onPress }: { saved: boolean; onPress: () => void }) {
   return (
     <Pressable
-      style={[styles.dlBtn, allDone && styles.dlBtnDone, isBusy && styles.dlBtnBusy]}
-      onPress={isBusy ? undefined : onPress}
+      style={[styles.dlBtn, saved && styles.dlBtnDone]}
+      onPress={onPress}
       accessibilityRole="button"
+      accessibilityLabel={saved ? 'Actualizar la lista guardada' : 'Guardar en tu biblioteca'}
     >
-      {isBusy ? (
-        <ActivityIndicator size="small" color="#FFFFFF" />
-      ) : (
-        <Icon name={allDone ? 'check-circle' : 'download'} size={18} color={allDone ? colors.accent : '#FFFFFF'} />
-      )}
-      <Txt variant="bodyStrong" style={[styles.dlBtnText, allDone && { color: colors.accent }]}>
-        {allDone
-          ? `Disponible sin conexión (${status.total})`
-          : isBusy
-            ? `Descargando (${status.busy} pendientes)…`
-            : status.done > 0
-              ? `Guardar restantes (${status.total - status.done})`
-              : `Guardar álbum (${status.total} canciones)`}
+      <Icon
+        name={saved ? 'bookmark-check' : 'bookmark-plus-outline'}
+        size={18}
+        color={saved ? colors.accent : '#FFFFFF'}
+      />
+      <Txt variant="bodyStrong" style={[styles.dlBtnText, saved && { color: colors.accent }]}>
+        {saved ? 'En tu biblioteca · actualizar' : 'Guardar en tu biblioteca'}
       </Txt>
     </Pressable>
   );
@@ -227,36 +205,23 @@ export default function YtBrowse() {
   const isAlbum = pageKind === 'album';
   const hasCinematicHero = isArtist || isAlbum || (pageKind === 'playlist' && !!header?.thumbnail);
 
-  const [twins, setTwins] = useState<Record<string, YtSong>>({});
   const main = useMemo(() => data?.sections.find((s) => s.items.filter(isSong).length >= 1), [data]);
-  const songs = useMemo(() => {
+  const baseSongs = useMemo(() => {
     const raw = (main?.items.filter(isSong) ?? []) as YtSong[];
     const fallbackAlbum = isAlbum ? header?.title : undefined;
     const fallbackArtist = isArtist ? pageTitle : header?.artist || header?.subtitle?.split(' · ')?.[0];
     const fallbackCover = isAlbum ? header?.thumbnail : undefined;
     return raw.map((s) => {
-      // An album plays as an album: each music video swapped for its audio-only twin.
-      const twin = isAlbum ? twins[s.videoId] : undefined;
       return {
         ...s,
-        ...(twin ? { videoId: twin.videoId, video: false, duration: twin.duration ?? s.duration } : null),
         album: (s.album && s.album !== s.title ? s.album : fallbackAlbum) || undefined,
         artist: s.artist || fallbackArtist || 'Artista desconocido',
         thumbnail: s.thumbnail || fallbackCover,
       };
     });
-  }, [main, header, isAlbum, isArtist, pageTitle, twins]);
-
-  useEffect(() => {
-    if (!isAlbum || !main) return;
-    const ctrl = new AbortController();
-    const videos = (main.items.filter(isSong) as YtSong[]).filter((s) => s.video);
-    for (const s of videos)
-      void audioTwin(s, ctrl.signal).then(
-        (t) => t && !ctrl.signal.aborted && setTwins((m) => ({ ...m, [s.videoId]: t })),
-      );
-    return () => ctrl.abort();
-  }, [isAlbum, main]);
+  }, [main, header, isAlbum, isArtist, pageTitle]);
+  // Álbumes, listas, mixes y artistas: cada videoclip se cambia por la canción en audio.
+  const songs = useAudioTwins(baseSongs);
 
   const rest = useMemo(() => data?.sections.filter((s) => s !== main) ?? [], [data, main]);
 
@@ -381,6 +346,23 @@ export default function YtBrowse() {
     }
   };
 
+  const listSourceId = page?.resolvedId ?? browseId;
+  const savedList = useLibrary((s) => s.playlists.some((p) => p.sourceId === listSourceId));
+  /** Listas de la comunidad, mixes y álbumes: quedan como una lista más de tu biblioteca. */
+  const saveToLibrary = () => {
+    if (!songs.length) return;
+    tap('select');
+    const tracks = songs.map((s) => matchLocalTrack(tracksMap, s) ?? toTrack(s));
+    useLibrary.getState().addRemote(tracks.filter((t) => t.source === 'youtube'));
+    useLibrary.getState().saveRemotePlaylist(
+      listSourceId,
+      pageTitle,
+      tracks.map((t) => t.id),
+      header?.thumbnail,
+    );
+    showToast(savedList ? 'Lista actualizada en tu biblioteca' : 'Guardada en tu biblioteca');
+  };
+
   const addAllToPlaylist = () => {
     if (songs.length) {
       const tracks = songs.map((s) => matchLocalTrack(tracksMap, s) ?? toTrack(s));
@@ -473,8 +455,8 @@ export default function YtBrowse() {
                   secondary={
                     songs.length
                       ? {
-                          icon: dl.allDone ? 'check' : 'download',
-                          label: dl.allDone ? 'Disponible sin conexión' : 'Guardar canciones principales',
+                          icon: dl.allDone ? 'delete-outline' : 'download',
+                          label: dl.allDone ? 'Borrar las descargas' : 'Guardar canciones principales',
                           active: dl.allDone,
                           busy: dl.isBusy,
                           onPress: dl.trigger,
@@ -499,7 +481,7 @@ export default function YtBrowse() {
                   secondary={
                     songs.length
                       ? {
-                          icon: dl.allDone ? 'check' : 'download',
+                          icon: dl.allDone ? 'delete-outline' : 'download',
                           label: dl.allDone ? 'Eliminar descargas' : 'Guardar sin conexión',
                           active: dl.allDone,
                           busy: dl.isBusy,
@@ -509,12 +491,7 @@ export default function YtBrowse() {
                   }
                   extra={
                     songs.length > 0 && (isAlbum || pageKind === 'playlist') ? (
-                      <DownloadAllPill
-                        status={dl.status}
-                        allDone={dl.allDone}
-                        isBusy={dl.isBusy}
-                        onPress={dl.trigger}
-                      />
+                      <SaveListPill saved={savedList} onPress={saveToLibrary} />
                     ) : null
                   }
                 />
@@ -617,6 +594,16 @@ export default function YtBrowse() {
             enqueueAll(false);
           }}
         />
+        {songs.length ? (
+          <SheetItem
+            icon={savedList ? 'bookmark-check' : 'bookmark-plus-outline'}
+            label={savedList ? 'Actualizar en tu biblioteca' : 'Guardar en tu biblioteca'}
+            onPress={() => {
+              setMenuOpen(false);
+              saveToLibrary();
+            }}
+          />
+        ) : null}
         <SheetItem
           icon="playlist-plus"
           label="Añadir a una lista…"

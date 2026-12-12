@@ -14,7 +14,7 @@ const TOP: TourStep[] = [
   {
     target: 'player.right',
     title: 'Cola y más opciones',
-    body: 'La cola de reproducción y, en el menú, información técnica, ecualizador, ir al álbum o cambiar la portada.',
+    body: 'La cola de reproducción y, en el menú, guardar sin conexión, información, ir al artista o al álbum, cambiar la portada o elegir el Canvas.',
   },
 ];
 
@@ -54,7 +54,11 @@ const TOOLS: TourStep[] = [
     title: 'Velocidad',
     body: 'Cambia la velocidad sin tocar el tono, o usa Nightcore y Slowed.',
   },
-  { target: 'tool.fx', title: 'Efectos', body: 'Reverb, eco y otros efectos que se pueden combinar.' },
+  {
+    target: 'tool.fx',
+    title: 'Efectos',
+    body: 'Nightcore o Slowed para el tono, y reverb, eco, 8D, graves, lo-fi, radio o karaoke, que se pueden combinar.',
+  },
   {
     target: 'tool.sleep',
     title: 'Temporizador',
@@ -79,7 +83,11 @@ const BOTTOM: TourStep[] = [
   {
     target: 'player.modes',
     title: 'Modos',
-    body: 'Cambia entre carátula y visualizadores. El último botón muestra todos; con la estrella fijas los que quieras aquí.',
+    body: 'Cambia entre Canvas, carátula, letras, cassette y visualizadores. El último botón muestra todos; con la estrella fijas los que quieras aquí.',
+  },
+  {
+    title: 'Sobre el artista',
+    body: 'Desliza el reproductor hacia arriba para ver la biografía, datos de la canción y tus dedicatorias.',
   },
 ];
 
@@ -91,14 +99,29 @@ export const TOURS: Record<TourId, TourStep[]> = {
       body: 'Inicio, Novedades, Biblioteca, Buscar y Salas: siempre abajo, a un toque.',
     },
     {
+      target: 'lib.files',
+      title: 'Añadir música',
+      body: 'La bandeja importa archivos de audio; la flecha circular vuelve a buscar música en el teléfono.',
+    },
+    {
+      target: 'lib.downloads',
+      title: 'Descargas',
+      body: 'Lo que se está guardando sin conexión. Desde aquí puedes borrar todas las descargas.',
+    },
+    {
       target: 'home.settings',
       title: 'Ajustes',
-      body: 'Color principal, forma de la carátula, letras, cassettes, Discord y más.',
+      body: 'Estilo de la app, color, letras, locutor, Canvas, cassettes, Discord y más.',
+    },
+    {
+      target: 'lib.chips',
+      title: 'Accesos rápidos',
+      body: 'Mezcla toda tu música, o abre tus recientes, las más escuchadas y tus dedicatorias.',
     },
     {
       target: 'home.playlists',
       title: 'Tus listas',
-      body: 'Crea una con el botón +. Cada lista lleva un cassette como portada, que puedes cambiar por otro estilo, uno tuyo o una imagen.',
+      body: 'Favoritas va siempre primero. Crea una lista con +, o importa una de Spotify, Apple Music o YouTube.',
     },
     {
       target: 'home.library',
@@ -108,7 +131,7 @@ export const TOURS: Record<TourId, TourStep[]> = {
     {
       target: 'mini',
       title: 'Lo que suena',
-      body: 'Toca para abrir el reproductor con visualizadores, letras y cassette.',
+      body: 'Toca para abrir el reproductor con Canvas, letras, cassette y visualizadores.',
     },
   ],
   youtube: [
@@ -122,10 +145,15 @@ export const TOURS: Record<TourId, TourStep[]> = {
       title: 'Escuchado recientemente',
       body: 'Lo último que sonó, de tu teléfono y de YouTube juntos.',
     },
+    {
+      target: 'home.explore',
+      title: 'Explorar',
+      body: 'Tu resumen de escucha, radio en vivo, podcasts y música libre de derechos.',
+    },
     { target: 'yt.chips', title: 'Estados de ánimo', body: 'Filtra la portada por género o momento del día.' },
     {
       title: 'Opciones de cada canción',
-      body: 'Mantén pulsada una canción para ponerla a continuación, añadirla a una lista, marcarla como favorita o cambiar su portada.',
+      body: 'Mantén pulsada una canción para ponerla a continuación, añadirla a una lista, guardarla sin conexión o dedicarla.',
     },
     { target: 'mini', title: 'Lo que suena', body: 'Toca para abrir el reproductor.' },
   ],
@@ -198,18 +226,23 @@ export const TOURS: Record<TourId, TourStep[]> = {
   ],
   playlist: [
     {
+      target: 'playlist.edit',
+      title: 'Editar la lista',
+      body: 'Cambia el nombre y la imagen, reordena arrastrando, quita canciones o borra la lista.',
+    },
+    {
       target: 'playlist.cover',
       title: 'Portada de la lista',
-      body: 'Toca la cámara para poner una imagen, cambiar el estilo del cassette o crear uno solo para esta lista.',
+      body: 'Un cassette con tus colores o una imagen tuya; se cambia desde el lápiz.',
     },
     {
       target: 'playlist.add',
-      title: 'Añadir canciones',
-      body: 'Elige canciones de tu teléfono para sumarlas a la lista.',
+      title: 'Botones de la lista',
+      body: 'Añadir canciones, aleatorio, reproducir y guardar sin conexión. Cuando ya está toda descargada, ese botón es la papelera que borra las descargas.',
     },
     {
-      title: 'Ordenar y quitar',
-      body: 'Mantén pulsada una canción de la lista para quitarla o ver más opciones.',
+      title: 'Cada canción',
+      body: 'La flecha junto a una canción indica que está descargada; tócala para borrarla. Mantén pulsada una canción para ver más opciones.',
     },
   ],
 };

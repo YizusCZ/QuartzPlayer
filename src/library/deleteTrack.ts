@@ -13,7 +13,8 @@ import { useLibrary } from '@/store/library';
 import { useUI } from '@/store/ui';
 import type { Track } from './types';
 
-export const canDeleteTrack = (t: Track | undefined): t is Track => !!t && t.source !== 'youtube';
+export const canDeleteTrack = (t: Track | undefined): t is Track =>
+  !!t && t.source !== 'youtube' && t.source !== 'stream';
 
 /** The YouTube video a local song was saved from, if it was. */
 export function savedFromYouTube(track: Track): string | undefined {

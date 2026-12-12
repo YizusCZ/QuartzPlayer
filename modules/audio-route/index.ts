@@ -25,6 +25,8 @@ type Native = {
   cancelSleep?(): void;
   showOutputSwitcher?(): boolean;
   setKeepAlive?(on: boolean): boolean;
+  bitPerfectFormats?(): string[];
+  setBitPerfect?(sampleRate: number, bitDepth: number): string | null;
   addListener(event: 'onChange', cb: (r: AudioRoute) => void): EventSubscription;
 };
 
@@ -51,5 +53,10 @@ export const AudioRouteModule = {
   },
   /** Android: the system "play on" panel to switch speaker / headphones / Bluetooth. */
   showOutputSwitcher: (): boolean => native?.showOutputSwitcher?.() ?? false,
+  /** Android 14+ con DAC USB: formatos bit-perfect ("rate:encoding"). */
+  bitPerfectFormats: (): string[] => native?.bitPerfectFormats?.() ?? [],
+  /** Android 14+: salida bit-perfect al DAC USB; sampleRate 0 la desactiva. Devuelve el formato elegido. */
+  setBitPerfect: (sampleRate: number, bitDepth: number): string | null =>
+    native?.setBitPerfect?.(sampleRate, bitDepth) ?? null,
   addListener: (cb: (r: AudioRoute) => void): EventSubscription | null => native?.addListener('onChange', cb) ?? null,
 };

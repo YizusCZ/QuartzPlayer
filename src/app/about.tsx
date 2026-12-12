@@ -60,8 +60,29 @@ export default function About() {
 
         <Block icon="information-outline" title="Usos">
           <P>
-            • Letras en internet: si el archivo no trae letra, se envían a LRCLIB el título, artista, álbum y duración
-            de la canción. Las letras se guardan en caché.
+            • Letras en internet: si el archivo no trae letra, se envían a LRCLIB y, si no la tiene sincronizada, a
+            LyricsPlus el título, artista, álbum y duración de la canción. Las letras y su desfase se guardan en el
+            teléfono.
+          </P>
+          <P>
+            • Radio y podcasts: las búsquedas van al directorio público radio-browser.info y al catálogo de podcasts de
+            iTunes; el audio llega directamente de cada emisora o del servidor del podcast.
+          </P>
+          <P>
+            • Corregir datos: el título y el artista que escribes se buscan en MusicBrainz y la portada se descarga del
+            Cover Art Archive. Solo cambian los datos que muestra Quartz, nunca el archivo.
+          </P>
+          <P>
+            • Locutor con IA: con tu propia clave, se envían a Google Gemini el título, artista y álbum de la canción
+            que termina y la que empieza, y la hora del día. La voz la genera el teléfono.
+          </P>
+          <P>
+            • Enviar a otro dispositivo: para Chromecast y DLNA, Quartz abre un pequeño servidor en tu red Wi-Fi que
+            solo sirve la canción que suena al dispositivo elegido.
+          </P>
+          <P>
+            • Copias de seguridad: el archivo se crea en el teléfono y tú decides dónde guardarlo. No incluye tu clave
+            de Gemini ni tus imágenes.
           </P>
           <P>
             • Portadas y artistas en movimiento: se buscan el álbum o el artista en el catálogo público de iTunes y se
@@ -98,6 +119,10 @@ export default function About() {
 
         <Block icon="heart-outline" title="Créditos">
           <Credit name="LRCLIB" what="Letras sincronizadas" url="https://lrclib.net" />
+          <Credit name="LyricsPlus" what="Letras palabra por palabra" url="https://lyricsplus.prjktla.my.id" />
+          <Credit name="radio-browser" what="Directorio libre de emisoras" url="https://www.radio-browser.info" />
+          <Credit name="MusicBrainz" what="Datos de canciones · CC0" url="https://musicbrainz.org" />
+          <Credit name="Cover Art Archive" what="Portadas de álbumes" url="https://coverartarchive.org" />
           <Credit
             name="Apple Music · iTunes"
             what="Portadas animadas y búsqueda de álbumes"

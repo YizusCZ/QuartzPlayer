@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.quartzcast'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.quartzcast"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  // Chromecast con el receptor multimedia por defecto de Google (sin app de receptor propia).
+  implementation 'com.google.android.gms:play-services-cast-framework:22.1.0'
+  implementation 'androidx.mediarouter:mediarouter:1.7.0'
+}

@@ -4,6 +4,7 @@
  * a chat, and reactions that float over everyone's screen. Games
  * (src/components/jam/RoomGames.tsx) take the room over while they last.
  */
+import { SoftBlur } from '@/components/ui/SoftBlur';
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -515,7 +516,7 @@ const RoomBackdrop = memo(function RoomBackdrop({ uri }: { uri?: string }) {
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       {uri ? (
-        <Image source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" blurRadius={40} transition={500} />
+        <SoftBlur uri={uri} transition={500} />
       ) : null}
       <LinearGradient
         colors={['rgba(11,11,12,0.55)', 'rgba(11,11,12,0.82)', colors.bg]}

@@ -4,6 +4,7 @@
  * PCM at the file's native resolution; we never transcode.
  */
 import { AppState, Platform } from 'react-native';
+import { audioModeFor, prepareEngine, startEngineOptions } from './engineOptions';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import {
   createAudioPlayer,
@@ -24,6 +25,7 @@ import { effectiveRate, NIGHTCORE_RATE, SLOWED_RATE, usePlayer, type RepeatMode 
 import type { Track } from '@/library/types';
 import { useSettings } from '@/store/settings';
 import { cancelStems, loadStemsModel, onStemsCommitted, stemsTick } from './stems';
+import { podcastResumeAt } from '@/catalog/podcasts';
 
 /** Mirrors playback for UI-thread animations (cassette reels, visualizers). */
 /** `at` is the Date.now() when `position` was sampled, so the UI thread can extrapolate exactly. */
@@ -83,11 +85,8 @@ function waitHydrated(): Promise<void> {
 
 export async function initEngine() {
   if (player) return;
-  await setAudioModeAsync({
-    playsInSilentMode: true,
-    shouldPlayInBackground: true,
-    interruptionMode: 'doNotMix',
-  });
+  await prepareEngine();
+  await setAudioModeAsync(audioModeFor(useSettings.getState().audioFocus));
   // Fast Refresh re-runs this module with `player` reset to null; release the
   // previous native player or it keeps playing and feeding stale status.
   const g = globalThis as { __quartzPlayer?: AudioPlayer };
@@ -95,6 +94,7 @@ export async function initEngine() {
   player = createAudioPlayer(null, { updateInterval: 250 });
   g.__quartzPlayer = player;
   player.addListener('playbackStatusUpdate', onStatus);
+  startEngineOptions(player);
   // Emitted by our expo-audio patch; not in its published event map.
   (player.addListener as (event: string, listener: typeof onRemoteCommand) => void)('remoteCommand', onRemoteCommand);
   lockScreenOn = false;
@@ -315,13 +315,27 @@ function warmNext(id: string, left: number) {
   }
 }
 
+/**
+ * The saved copy of a YouTube song, if it was downloaded. Playlists and the queue keep the
+ * `yt:` id; once the song is on the phone it plays from the file, without internet.
+ * Registered by ytDownloads (which imports the engine) to avoid an import cycle.
+ */
+let offlineCopy: (videoId: string) => Track | undefined = () => undefined;
+export function setOfflineResolver(fn: (videoId: string) => Track | undefined) {
+  offlineCopy = fn;
+}
+
 function load(id: string, autoplay: boolean, startAt: StartAt = 0): boolean {
   const t = trackOf(id);
   if (!player || !t) return false;
   const token = ++loadToken;
+  // Un episodio de podcast retoma donde lo dejaste.
+  if (startAt === 0 && t.source === 'stream') startAt = podcastResumeAt(id);
   if (t.source !== 'youtube') return (start(t, t.uri, autoplay, startAt), true);
 
   const videoId = t.uri.slice(3);
+  const saved = offlineCopy(videoId);
+  if (saved?.uri) return (start(t, saved.uri, autoplay, startAt), true);
   const hit = streams.get(videoId);
   if (hit && Date.now() - hit.at < STREAM_TTL) return (start(t, hit.url, autoplay, startAt), true);
 
@@ -419,6 +433,15 @@ function ramp(to: number, ms: number, done?: () => void) {
 }
 
 /** Seconds of fade between songs, 0 when off (and in rooms or with smart transitions, which mix on their own). */
+/** Baja la música mientras habla el locutor (y la devuelve). No hace nada en una sala ni enviando. */
+export function duck(on: boolean) {
+  if (!player || cast || roomMode || following) return;
+  ramp(on ? 0.35 : 1, on ? 450 : 900);
+}
+
+/** En una sala, en un juego o enviando a otro dispositivo el locutor no habla. */
+export const hostBlocked = () => roomMode || following || !!mask || clipMode || cast != null;
+
 function fadeSec(): number {
   const st = useSettings.getState();
   if (following || roomMode || st.smartTransitions) return 0;
@@ -437,6 +460,7 @@ function fadeTick(pos: number, duration: number, playing: boolean) {
 
 function start(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
   if (!player) return;
+  if (cast) return startOnCast(t, uri, autoplay, startAt);
   // A new song: fade in (or straight to full volume when fades are off).
   fadingOut = null;
   const f = fadeSec();
@@ -487,6 +511,8 @@ function start(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
 
 function onStatus(raw: AudioStatus) {
   if (!player) return;
+  // Enviando a otro dispositivo: el estado llega de él (castStatus), no del reproductor local.
+  if (cast) return;
   // Posición y duración reales de la canción (ver `stemOffset`).
   const st =
     stemOffset > 0
@@ -582,6 +608,10 @@ function onStatus(raw: AudioStatus) {
 
 /** Seek dentro de la canción cargada; una B tras transición se recarga en ese punto. */
 function seekTo(sec: number) {
+  if (cast) {
+    cast.seek(sec);
+    return;
+  }
   if (!player) return;
   if (stemOffset > 0 && loadedId) {
     load(loadedId, player.playing, sec);
@@ -632,17 +662,97 @@ function onTrackEnd() {
   }
   if (s.repeat === 'one') {
     seekTo(0);
-    player.play();
+    if (cast) cast.play();
+    else player.play();
     useLibrary.getState().recordPlay(s.queue[s.index]);
   } else if (s.index < s.queue.length - 1) {
     go(s.index + 1, true);
   } else if (s.repeat === 'all' && s.queue.length) {
     go(0, true);
   } else {
-    player.pause();
+    if (cast) cast.pause();
+    else player.pause();
     seekTo(0);
     set({ playing: false, position: 0, resumeAt: 0 });
   }
+}
+
+/* ───────── envío a otro dispositivo (Chromecast / DLNA) ───────── */
+
+/** Un dispositivo que reproduce en lugar del teléfono (src/cast). */
+export type CastSink = {
+  load(t: Track, uri: string, autoplay: boolean, at: number): void;
+  play(): void;
+  pause(): void;
+  seek(sec: number): void;
+};
+let cast: CastSink | null = null;
+
+export const isCasting = () => cast != null;
+
+/**
+ * Empieza o deja de enviar. Al empezar, el teléfono se calla y la canción actual sigue
+ * en el dispositivo desde el mismo punto; al terminar, vuelve al teléfono igual.
+ */
+export function setCastSink(sink: CastSink | null) {
+  if (sink === cast) return;
+  const s = state();
+  if (sink) player?.pause();
+  cast = sink;
+  const id = s.queue[s.index];
+  if (id && trackOf(id)) {
+    loadedId = null;
+    load(id, s.playing, s.position);
+  } else if (!sink) set({ playing: false, buffering: false });
+}
+
+function startOnCast(t: Track, uri: string, autoplay: boolean, startAt: StartAt) {
+  if (!cast) return;
+  resolvingAt = null;
+  streamFailures = 0;
+  fadingOut = null;
+  cancelStems();
+  stemOffset = 0;
+  lastMoveAt = Date.now();
+  player?.pause();
+  loadedId = t.id;
+  pendingSeek = null;
+  const at0 = startSec(startAt);
+  set((s) => ({
+    duration: t.duration,
+    position: at0,
+    resumeAt: at0,
+    playing: autoplay,
+    buffering: autoplay,
+    abA: null,
+    abB: null,
+    loadSeq: s.loadSeq + 1,
+  }));
+  transport.value = { playing: false, position: at0, duration: t.duration, rate: 1, at: Date.now() };
+  if (autoplay && !mask) useLibrary.getState().recordPlay(t.id);
+  onLoaded?.();
+  cast.load(t, uri, autoplay, at0);
+}
+
+/** Lo que informa el dispositivo remoto: posición, duración, si suena y si terminó. */
+export function castStatus(st: {
+  position: number;
+  duration: number;
+  playing: boolean;
+  buffering?: boolean;
+  ended?: boolean;
+}) {
+  if (!cast) return;
+  const s = state();
+  const duration = st.duration > 0 ? st.duration : s.duration;
+  const resumeAt = Math.abs(st.position - s.resumeAt) > 5 || (!st.playing && s.playing) ? st.position : s.resumeAt;
+  set({ playing: st.playing, buffering: !!st.buffering, position: st.position, duration, resumeAt });
+  transport.value = { playing: st.playing, position: st.position, duration, rate: 1, at: Date.now() };
+  if (s.sleepAt && Date.now() >= s.sleepAt) {
+    cast.pause();
+    set({ sleepAt: null });
+  }
+  if (st.ended) onTrackEnd();
 }
 
 function go(index: number, autoplay: boolean) {
@@ -769,6 +879,12 @@ export const Player = {
       set({ playing: resolvingPlay, buffering: resolvingPlay });
       return;
     }
+    if (cast) {
+      if (s.playing) cast.pause();
+      else cast.play();
+      set({ playing: !s.playing });
+      return;
+    }
     const soft = useSettings.getState().fadeOnPause && !following;
     if (player.playing) {
       if (soft) ramp(0, 220, () => player?.pause());
@@ -792,6 +908,11 @@ export const Player = {
       set({ playing: false, buffering: false });
       return;
     }
+    if (cast) {
+      cast.pause();
+      set({ playing: false });
+      return;
+    }
     player?.pause();
   },
 
@@ -800,6 +921,10 @@ export const Player = {
     lastMoveAt = Date.now();
     if (resolvingAt != null) {
       resolvingPlay = true;
+      return;
+    }
+    if (cast) {
+      cast.play();
       return;
     }
     player?.play();

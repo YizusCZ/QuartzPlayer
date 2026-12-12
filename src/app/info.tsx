@@ -76,7 +76,11 @@ export default function Info() {
                 ? `Música libre · ${t.origin.service === 'jamendo' ? 'Jamendo' : 'Internet Archive'}`
                 : t.source === 'device'
                   ? 'Biblioteca del dispositivo'
-                  : 'Importado en Quartz'
+                  : t.source === 'stream'
+                    ? t.stream?.kind === 'podcast'
+                      ? 'Podcast en internet'
+                      : 'Radio por internet'
+                    : 'Importado en Quartz'
             }
           />
           <Row k="Reproducciones" v={plays?.count ?? 0} />

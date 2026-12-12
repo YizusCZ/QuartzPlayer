@@ -3,6 +3,7 @@
  * album, artist pages) through the public web client API. Audio streams are
  * resolved separately, natively (modules/youtube). Streaming only.
  */
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { YouTubeModule } from '../../modules/youtube';
 import type { Track } from '@/library/types';
 
@@ -596,6 +597,30 @@ export async function radio(videoId: string, signal?: AbortSignal): Promise<YtSo
 /* ───────────── album songs as audio, not music videos ───────────── */
 
 const twinCache = new Map<string, YtSong | null>();
+/** Twins found in earlier sessions are kept on the phone: no search again on every launch. */
+const TWIN_KEY = 'quartz.audio-twins.v1';
+const TWIN_MAX = 3000;
+let twinsLoaded: Promise<void> | null = null;
+let twinSave: ReturnType<typeof setTimeout> | null = null;
+export function loadTwins(): Promise<void> {
+  twinsLoaded ??= AsyncStorage.getItem(TWIN_KEY)
+    .then((raw) => {
+      if (!raw) return;
+      for (const [id, t] of JSON.parse(raw) as [string, YtSong | null][]) if (!twinCache.has(id)) twinCache.set(id, t);
+    })
+    .catch(() => {});
+  return twinsLoaded;
+}
+function saveTwins() {
+  if (twinSave) return;
+  twinSave = setTimeout(() => {
+    twinSave = null;
+    const all = [...twinCache.entries()].slice(-TWIN_MAX);
+    void AsyncStorage.setItem(TWIN_KEY, JSON.stringify(all)).catch(() => {});
+  }, 3000);
+}
+/** The audio twin already found for a music video (undefined: not looked up yet). */
+export const knownTwin = (videoId: string) => twinCache.get(videoId);
 const fold = (s: string) =>
   s
     .toLowerCase()
@@ -617,15 +642,18 @@ export async function audioTwin(song: YtSong, signal?: AbortSignal): Promise<YtS
   try {
     const found = await searchSongs(`${song.title} ${song.artist}`, signal);
     const want = fold(song.title);
+    const artist = fold(song.artist.split(/,|&| x | feat/i)[0] ?? '');
     const twin =
       found.find(
         (s) =>
           !s.video &&
           s.videoId !== song.videoId &&
           fold(s.title) === want &&
+          (!artist || fold(s.artist).includes(artist)) &&
           (!song.duration || !s.duration || Math.abs(s.duration - song.duration) < 45),
       ) ?? null;
     twinCache.set(song.videoId, twin);
+    saveTwins();
     return twin;
   } catch {
     return null;

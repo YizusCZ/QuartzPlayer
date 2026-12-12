@@ -12,6 +12,9 @@ type Native = {
     leveling: number,
   ): Promise<boolean>;
   setEffects(values: number[]): boolean;
+  configureEngine?(floatOutput: boolean, buffer: number): boolean;
+  setMono?(on: boolean): boolean;
+  setPlayerOptions?(player: object, skipSilence: boolean, pauseOnUnplug: boolean): Promise<boolean>;
 };
 
 const native = requireOptionalNativeModule<Native>('AudioDsp');
@@ -27,4 +30,13 @@ export const AudioDsp = {
       : Promise.resolve(false),
   /** Android only. [reverb, roomSize, echo, eightD, bass, filter (0 none · 1 lo-fi · 2 radio), karaoke] */
   setEffects: (values: number[]) => (native?.setEffects ? native.setEffects(values) : false),
+  /** Android: read when the player is built, so call it before creating it. `buffer` 0 short · 1 normal · 2 long. */
+  configureEngine: (floatOutput: boolean, buffer: number) => native?.configureEngine?.(floatOutput, buffer) ?? false,
+  /** Android: mixes both channels into one. */
+  setMono: (on: boolean) => native?.setMono?.(on) ?? false,
+  /** Android: skip silent stretches; pause when headphones are unplugged. */
+  setPlayerOptions: (player: object, skipSilence: boolean, pauseOnUnplug: boolean) =>
+    native?.setPlayerOptions
+      ? native.setPlayerOptions(player, skipSilence, pauseOnUnplug).catch(() => false)
+      : Promise.resolve(false),
 };

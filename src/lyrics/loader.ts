@@ -3,7 +3,8 @@
  *   1. lyrics embedded in the file's tags
  *   2. a sidecar .lrc next to the audio file
  *   3. LRCLIB (lrclib.net, free and keyless) when online lookup is enabled
- *   4. YouTube Music's own lyrics (words only, no timings)
+ *   4. LyricsPlus (agregador público con tiempos por palabra)
+ *   5. YouTube Music's own lyrics (words only, no timings)
  * Results are cached on disk so each track is looked up once. "Not found" is
  * cached too, but only when every service really answered: LRCLIB often says
  * it is overloaded, which says nothing about the song.
@@ -14,7 +15,7 @@ import { parseMetadata } from '@/library/metadata';
 import type { Track } from '@/library/types';
 import { useSettings } from '@/store/settings';
 import { songLyrics } from '@/youtube/music';
-import { isLrc, parseLrc, type Lyrics, type LyricsSource } from './lrc';
+import { isLrc, lrcStamp, parseLrc, type Lyrics, type LyricsSource } from './lrc';
 
 type Cached = { at: number; synced?: string; plain?: string; instrumental?: boolean; source?: LyricsSource };
 
@@ -247,6 +248,66 @@ async function fetchLrclib(track: Track, signal: AbortSignal): Promise<Cached | 
   return unanswered ? null : { at: Date.now() };
 }
 
+type LyricsPlusLine = {
+  time: number;
+  duration?: number;
+  text: string;
+  syllabus?: { time: number; duration?: number; text: string }[];
+};
+type LyricsPlusReply = { type?: string; lyrics?: LyricsPlusLine[] };
+
+/**
+ * LyricsPlus: letras sincronizadas (a veces palabra por palabra) de varias fuentes públicas.
+ * Se convierten a LRC mejorado para reutilizar el mismo parser y la misma caché.
+ * Null: el servicio no respondió.
+ */
+async function fetchLyricsPlus(track: Track, signal: AbortSignal): Promise<Cached | null> {
+  const clean = cleanTitle(track.title, track.artist);
+  const params = new URLSearchParams({ title: clean.title, artist: clean.artist });
+  if (track.duration) params.set('duration', String(Math.round(track.duration)));
+  if (track.source !== 'youtube' && track.album && track.album !== track.title) params.set('album', track.album);
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 8000);
+  const stop = () => ctrl.abort();
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    const res = await fetch(`https://lyricsplus.prjktla.my.id/v2/lyrics/get?${params}`, { signal: ctrl.signal });
+    if (res.status === 404) return { at: Date.now() };
+    if (!res.ok) return null;
+    const data = (await res.json()) as LyricsPlusReply;
+    const lines = (data.lyrics ?? []).filter((l) => l.text?.trim());
+    if (!lines.length) return { at: Date.now() };
+    if (data.type === 'None' || lines.every((l) => !l.time)) {
+      return { at: Date.now(), plain: lines.map((l) => l.text.trim()).join('\n'), source: 'lyricsplus' };
+    }
+    const lrc = lines
+      .map((l) => {
+        const syl = data.type === 'Word' ? (l.syllabus ?? []).filter((w) => w.text) : [];
+        if (!syl.length) return `${lrcStamp(l.time)}${l.text.trim()}`;
+        // Las sílabas de una misma palabra llegan separadas ("Des", "pa", "ci", "to "): se juntan
+        // hasta el espacio para que el karaoke ilumine palabras completas.
+        const words: { time: number; text: string }[] = [];
+        let open = false;
+        for (const w of syl) {
+          if (open && words.length) words[words.length - 1].text += w.text;
+          else words.push({ time: w.time, text: w.text });
+          open = !/\s$/.test(w.text);
+        }
+        return `${lrcStamp(l.time)}${words
+          .map((w) => `${lrcStamp(w.time, '<', '>')}${w.text.trim()} `)
+          .join('')
+          .trim()}`;
+      })
+      .join('\n');
+    return { at: Date.now(), synced: lrc, source: 'lyricsplus' };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', stop);
+  }
+}
+
 /** "[00:12.34] words" → "words". */
 function stripTimes(lrc: string | null | undefined): string | undefined {
   if (!lrc) return undefined;
@@ -260,6 +321,8 @@ function stripTimes(lrc: string | null | undefined): string | undefined {
 export async function loadLyrics(track: Track, signal: AbortSignal): Promise<Lyrics> {
   const mem = memory.get(track.id);
   if (mem) return mem;
+  // Una emisora no es una canción, y los podcasts no tienen letra.
+  if (track.source === 'stream') return { kind: 'none' };
 
   const done = (l: Lyrics) => {
     memory.set(track.id, l);
@@ -287,7 +350,15 @@ export async function loadLyrics(track: Track, signal: AbortSignal): Promise<Lyr
   try {
     let fetched = await fetchLrclib(track, signal);
     if (signal.aborted) return { kind: 'none', failed: true };
-    // Not there, or LRCLIB did not answer: YouTube Music may have the words.
+    // LRCLIB sin letra sincronizada: LyricsPlus suele tenerla, incluso palabra por palabra.
+    if (!fetched?.synced && !fetched?.instrumental) {
+      const plus = await fetchLyricsPlus(track, signal);
+      if (signal.aborted) return { kind: 'none', failed: true };
+      if (plus?.synced) fetched = plus;
+      else if (!fetched?.plain && plus?.plain) fetched = plus;
+      else if (!fetched && plus) fetched = plus;
+    }
+    // Not there, or no service answered: YouTube Music may have the words.
     if (!fetched || !(fetched.synced || fetched.plain || fetched.instrumental)) {
       const words = await songLyrics(track.source === 'youtube' ? track.uri.slice(3) : undefined, track, signal).catch(
         () => undefined,

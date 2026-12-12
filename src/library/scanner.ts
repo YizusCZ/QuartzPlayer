@@ -5,6 +5,7 @@
  *    the Files picker, or copied over USB/Finder on iOS (UIFileSharingEnabled).
  * Tags and stream info are read by our own parser; covers are cached on disk.
  */
+import { itunesCover } from '@/lib/itunesCover';
 import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
@@ -529,17 +530,17 @@ export async function healMissingCovers() {
         !!sample.album &&
         !/^(unknown|desconocido|álbum desconocido|música|music|download|downloads|sencillo)$/i.test(sample.album) &&
         !/ - single$/i.test(sample.album);
-      const q = `${sample.albumArtist ?? sample.artist} ${hasAlb ? sample.album : sample.title}`.trim();
       try {
-        const res = await fetch(
-          `https://itunes.apple.com/search?entity=${hasAlb ? 'album' : 'song'}&limit=3&term=${encodeURIComponent(q)}`,
-        );
-        if (!res.ok) continue;
-        const json = (await res.json()) as { results?: { artworkUrl100?: string }[] };
-        const artUrl = json.results?.[0]?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/1200x1200bb.');
+        const artUrl = await itunesCover({
+          artist: sample.albumArtist ?? sample.artist,
+          title: sample.title,
+          album: hasAlb ? sample.album : undefined,
+        });
         if (!artUrl) continue;
         const dest = new File(artworkDir(), `itunes_${hash(albumKey)}_1200.jpg`);
-        const dl = await createDownloadResumable(artUrl, dest.uri, {}).downloadAsync().catch(() => null);
+        const dl = await createDownloadResumable(artUrl, dest.uri, {})
+          .downloadAsync()
+          .catch(() => null);
         const finalUri = dl?.uri ?? artUrl;
         useLibrary.getState().upsertTracks(group.map((tr) => ({ ...tr, artwork: finalUri })));
       } catch {

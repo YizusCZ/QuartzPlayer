@@ -1,5 +1,5 @@
 /**
- * Inicio: what you were just listening to, then YouTube Music's feed made for
+ * Inicio: accesos a Radio, Podcasts, Tu resumen y Música libre, what you were just listening to, then YouTube Music's feed made for
  * you (Para ti, moods and genres). New releases and charts live in Novedades;
  * your own files in Biblioteca.
  */
@@ -10,6 +10,7 @@ import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Player } from '@/audio/engine';
 import { DownloadsButton } from '@/components/DownloadsSheet';
+import { ExploreTiles } from '@/components/ExploreTiles';
 import { BottomDock, useDockInset } from '@/components/TabBar';
 import { HelpButton, TourTarget } from '@/components/tour/Tour';
 import { IconButton } from '@/components/ui/IconButton';
@@ -42,7 +43,7 @@ export default function Inicio() {
     [tracks, remote, plays],
   );
 
-  const shelf =
+  const recentShelf =
     showRecent && recent.length ? (
       <TourTarget id="home.recent" style={{ paddingBottom: 4 }}>
         <SectionHead
@@ -70,6 +71,16 @@ export default function Inicio() {
         />
       </TourTarget>
     ) : null;
+
+  const shelf = (
+    <View>
+      <SectionHead title="Explorar" />
+      <TourTarget id="home.explore">
+        <ExploreTiles />
+      </TourTarget>
+      {recentShelf}
+    </View>
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top + 6 }}>

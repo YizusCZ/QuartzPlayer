@@ -28,8 +28,13 @@ export type Track = {
   addedAt: number;
   /** File modification time used to skip re-parsing unchanged files. */
   mtime: number;
-  /** 'youtube': streamed, never stored on the phone (uri is "yt:<videoId>"). */
-  source: 'device' | 'imported' | 'youtube';
+  /**
+   * 'youtube': streamed, never stored on the phone (uri is "yt:<videoId>").
+   * 'stream': radio por internet o episodio de podcast (uri es la URL http del audio).
+   */
+  source: 'device' | 'imported' | 'youtube' | 'stream';
+  /** Solo para source 'stream'. */
+  stream?: TrackStream;
   /** Your own cover for this song (Documents/covers); `artwork` shows it. Never sent to Discord. */
   customArtwork?: string;
   /** The cover the file / service had before you changed it, to restore it. */
@@ -38,6 +43,16 @@ export type Track = {
   video?: boolean;
   /** Set for songs downloaded from Música libre: where they came from and their licence. */
   origin?: TrackOrigin;
+};
+
+export type TrackStream = {
+  kind: 'radio' | 'podcast';
+  /** Página de la emisora o del episodio. */
+  pageUrl?: string;
+  /** Feed RSS del podcast al que pertenece el episodio. */
+  feedUrl?: string;
+  /** Fecha de publicación del episodio (ms). */
+  publishedAt?: number;
 };
 
 export type TrackOrigin = {

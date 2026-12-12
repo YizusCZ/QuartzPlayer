@@ -3,6 +3,8 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { formatTime, type Track } from '@/library/types';
 import { colors, useAccent } from '@/theme';
 import { Artwork } from './Artwork';
+import { videoIdOf } from '@/catalog/ytDownloads';
+import { DownloadMark } from './DownloadMark';
 import { FormatBadge } from './FormatBadge';
 import { IconButton } from './IconButton';
 import { PlayingBars } from './PlayingBars';
@@ -55,6 +57,7 @@ export const TrackRow = memo(function TrackRow({ track, onPress, onMore, current
           </Txt>
         </View>
       </View>
+      {videoIdOf(track) ? <DownloadMark track={track} /> : null}
       <Txt variant="mono">{track.duration ? formatTime(track.duration) : ''}</Txt>
       {onMore ? (
         <IconButton icon="dots-vertical" size={20} color={colors.textDim} label="Más opciones" onPress={onMore} />

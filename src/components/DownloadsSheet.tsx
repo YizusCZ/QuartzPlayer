@@ -10,6 +10,7 @@ import {
   confirmDeleteDownloads,
   downloadYt,
   useYtDownloads,
+  ytInLibrary,
   type YtDownloadState,
 } from '@/catalog/ytDownloads';
 import { Artwork } from '@/components/ui/Artwork';
@@ -82,6 +83,10 @@ function DownloadsSheet({ visible, onClose }: { visible: boolean; onClose: () =>
     [items],
   );
   const active = list.filter((e) => isActive(e)).length;
+  // Canciones guardadas que siguen en el teléfono (aunque ya no salgan en la lista).
+  const downloaded = useYtDownloads((s) => s.downloaded);
+  const savedIds = useMemo(() => Object.keys(downloaded).filter((id) => !!ytInLibrary(id)), [downloaded]);
+  const savedCount = savedIds.length;
   const finished = list.filter((e) => e.status === 'done' || e.status === 'error').length;
 
   const sub = active
@@ -94,19 +99,39 @@ function DownloadsSheet({ visible, onClose }: { visible: boolean; onClose: () =>
     <Sheet visible={visible} onClose={onClose}>
       <View style={styles.titleRow}>
         <SheetTitle sub={sub}>Descargas</SheetTitle>
-        {finished ? (
-          <Pressable
-            onPress={() => (tap('select'), clearCompleted())}
-            hitSlop={8}
-            style={styles.clear}
-            accessibilityRole="button"
-            accessibilityLabel="Limpiar descargas finalizadas"
-          >
-            <Txt variant="caption" style={{ color: colors.accent }}>
-              Limpiar
-            </Txt>
-          </Pressable>
-        ) : null}
+        <View style={{ flexDirection: 'row', gap: 14 }}>
+          {savedCount ? (
+            <Pressable
+              onPress={() => {
+                tap('select');
+                // The confirmation opens once this sheet is gone (it would sit under it).
+                onClose();
+                setTimeout(() => confirmDeleteDownloads(savedIds, { title: 'todas tus descargas' }), 260);
+              }}
+              hitSlop={8}
+              style={styles.clear}
+              accessibilityRole="button"
+              accessibilityLabel="Borrar todas las canciones descargadas del teléfono"
+            >
+              <Txt variant="caption" style={{ color: colors.danger }}>
+                Borrar todas
+              </Txt>
+            </Pressable>
+          ) : null}
+          {finished ? (
+            <Pressable
+              onPress={() => (tap('select'), clearCompleted())}
+              hitSlop={8}
+              style={styles.clear}
+              accessibilityRole="button"
+              accessibilityLabel="Quitar de esta lista las descargas terminadas (los archivos se quedan)"
+            >
+              <Txt variant="caption" style={{ color: colors.accent }}>
+                Limpiar lista
+              </Txt>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       {list.length ? (
         <FlatList

@@ -12,18 +12,28 @@ export type FxId = 'reverb' | 'echo' | 'eightD' | 'bass' | 'lofi' | 'radio' | 'k
 
 export const FX: { id: FxId; name: string; detail: string; icon: IconName; excludes?: FxId[] }[] = [
   { id: 'reverb', name: 'Reverb', detail: 'Sala amplia, ideal con Slowed', icon: 'waves' },
-  { id: 'echo', name: 'Eco', detail: 'Repeticiones a izquierda y derecha', icon: 'surround-sound' },
-  { id: 'eightD', name: 'Audio 8D', detail: 'El sonido gira a tu alrededor · usa audífonos', icon: 'rotate-orbit' },
-  { id: 'bass', name: 'Bass boost', detail: 'Graves profundos', icon: 'speaker' },
+  { id: 'echo', name: 'Eco', detail: 'Repeticiones a izquierda y derecha', icon: 'repeat-variant' },
+  {
+    id: 'eightD',
+    name: 'Audio 8D',
+    detail: 'El sonido gira a tu alrededor · usa audífonos',
+    icon: 'rotate-3d-variant',
+  },
+  { id: 'bass', name: 'Bass boost', detail: 'Graves profundos', icon: 'music-clef-bass' },
   {
     id: 'lofi',
     name: 'Lo-fi',
     detail: 'Cálido y apagado, con crujido de vinilo',
-    icon: 'record-player',
+    icon: 'cassette',
     excludes: ['radio'],
   },
-  { id: 'radio', name: 'Radio', detail: 'Como una radio vieja o un teléfono', icon: 'radio', excludes: ['lofi'] },
-  { id: 'karaoke', name: 'Karaoke', detail: 'Atenúa la voz principal (pistas estéreo)', icon: 'microphone-off' },
+  { id: 'radio', name: 'Radio', detail: 'Como una radio vieja o un teléfono', icon: 'radio-tower', excludes: ['lofi'] },
+  {
+    id: 'karaoke',
+    name: 'Karaoke',
+    detail: 'Atenúa la voz principal (pistas estéreo)',
+    icon: 'microphone-variant-off',
+  },
 ];
 
 /** Twemoji code point per effect, used as the Discord badge (CC-BY 4.0). */

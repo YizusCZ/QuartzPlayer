@@ -1,15 +1,51 @@
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
-import { routeFormat, routeIcon, routeKindLabel, routeName, useAudioRoute, type AudioRoute } from '@/audio/route';
+import { Platform, Pressable, StyleSheet, Switch, View } from 'react-native';
+import {
+  routeFormat,
+  routeHiRes,
+  routeIcon,
+  routeKindLabel,
+  routeName,
+  useAudioRoute,
+  type AudioRoute,
+} from '@/audio/route';
 import { khz, LOSSLESS, type AudioFormat } from '@/library/types';
 import { tap } from '@/lib/haptics';
 import { colors, fonts, radius } from '@/theme';
 import { AudioRouteModule } from '../../modules/audio-route';
+import { useBitPerfect } from '@/audio/bitPerfect';
+import { useCast } from '@/cast';
+import { useSettings } from '@/store/settings';
+import { CastPanel } from './CastPanel';
 import { Icon } from './ui/Icon';
 import { Txt } from './ui/Txt';
 
 /** Compact "where is this playing" pill for the player's top bar. */
 export function AudioRouteChip({ onPress }: { onPress: () => void }) {
   const route = useAudioRoute((s) => s.route);
+  const casting = useCast((s) => s.target);
+  if (casting) {
+    return (
+      <Pressable
+        onPress={onPress}
+        style={({ pressed }) => [styles.chip, pressed && { opacity: 0.7 }]}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`Enviando a ${casting.name}`}
+      >
+        <View style={[styles.chipIcon, { backgroundColor: colors.accentSoft }]}>
+          <Icon
+            name={casting.kind === 'chromecast' ? 'cast-connected' : 'television-play'}
+            size={12}
+            color={colors.accent}
+          />
+        </View>
+        <Txt numberOfLines={1} style={styles.chipName}>
+          {casting.name}
+        </Txt>
+        <Icon name="chevron-down" size={14} color={colors.textMute} />
+      </Pressable>
+    );
+  }
   if (!route) return null;
   const fmt = routeFormat(route);
   const external = route.kind !== 'speaker';
@@ -49,8 +85,10 @@ function verdict(route: AudioRoute, file: AudioFormat): string {
   const out = route.codecSampleRate ?? route.sampleRate;
   const src = file.sampleRate;
   if (route.kind === 'bluetooth' || route.kind === 'ble') {
-    if (route.codec === 'LDAC' || route.codec === 'aptX HD')
-      return `Bluetooth de alta calidad (${route.codec}): se comprime para transmitirse, pero conserva gran parte del detalle.`;
+    if (routeHiRes(route))
+      return `Bluetooth en alta resolución (${route.codec}): se comprime para transmitirse, pero conserva gran parte del detalle.`;
+    if (route.codec && /LDAC|aptX|LHDC/i.test(route.codec))
+      return `Bluetooth ${route.codec} en modo estándar: buena calidad, por debajo de la de un CD sin comprimir.`;
     return 'Bluetooth comprime el audio para transmitirlo. Para la resolución completa usa cable o un DAC USB.';
   }
   if (!out || !src) return 'La salida está activa.';
@@ -60,7 +98,7 @@ function verdict(route: AudioRoute, file: AudioFormat): string {
 }
 
 /** Full details for the route sheet. */
-export function AudioRoutePanel({ format }: { format: AudioFormat }) {
+export function AudioRoutePanel({ format, onOpenEngine }: { format: AudioFormat; onOpenEngine?: () => void }) {
   const route = useAudioRoute((s) => s.route);
   if (!route) return null;
   const lossless = LOSSLESS.includes(format.codec);
@@ -109,6 +147,27 @@ export function AudioRoutePanel({ format }: { format: AudioFormat }) {
           <Icon name="swap-horizontal" size={20} color={colors.accent} />
           <Txt variant="bodyStrong" style={{ flex: 1 }}>
             Cambiar dispositivo
+          </Txt>
+          <Icon name="chevron-right" size={18} color={colors.textMute} />
+        </Pressable>
+      ) : null}
+
+      <CastPanel />
+
+      <BitPerfectRow />
+
+      {onOpenEngine ? (
+        <Pressable
+          onPress={() => {
+            tap('select');
+            onOpenEngine();
+          }}
+          style={({ pressed }) => [styles.change, pressed && { backgroundColor: colors.surface3 }]}
+          accessibilityRole="button"
+        >
+          <Icon name="chip" size={20} color={colors.accent} />
+          <Txt variant="bodyStrong" style={{ flex: 1 }}>
+            Motor y salida de audio
           </Txt>
           <Icon name="chevron-right" size={18} color={colors.textMute} />
         </Pressable>
@@ -262,3 +321,31 @@ const styles = StyleSheet.create({
   },
   pillOn: { color: colors.accent, backgroundColor: colors.accentSoft },
 });
+
+/** Android 14+ con DAC USB: salida bit-perfect. */
+function BitPerfectRow() {
+  const on = useSettings((s) => s.bitPerfect);
+  const { supported, active } = useBitPerfect();
+  if (!supported) return null;
+  const [rate, enc] = (active ?? '').split(':');
+  return (
+    <View style={styles.change}>
+      <Icon name="usb-port" size={20} color={colors.accent} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Txt variant="bodyStrong">Bit-perfect al DAC</Txt>
+        <Txt variant="caption">
+          {on && active
+            ? `Sin remuestreo de Android · ${khz(Number(rate))} · ${enc}. El volumen se controla en el DAC.`
+            : 'Envía el audio al DAC sin que Android lo mezcle ni lo remuestree.'}
+        </Txt>
+      </View>
+      <Switch
+        value={on}
+        onValueChange={(v) => useSettings.getState().set({ bitPerfect: v })}
+        trackColor={{ true: colors.accent, false: colors.surface3 }}
+        thumbColor={colors.text}
+        accessibilityLabel="Bit-perfect al DAC"
+      />
+    </View>
+  );
+}

@@ -127,7 +127,7 @@ new file mode 100644
 index 0000000..66a88bb
 --- /dev/null
 +++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/QuartzCache.kt
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,119 @@
 +package expo.modules.audio
 +
 +import android.content.Context
@@ -231,25 +231,28 @@ index 0000000..66a88bb
 +    }, PRECACHE_DELAY_S, TimeUnit.SECONDS)
 +  }
 +
-+  fun loadControl(): LoadControl =
-+    DefaultLoadControl.Builder()
++  fun loadControl(): LoadControl {
++    // Quartz engine option: short / normal / long buffer.
++    val mode = QuartzFx.bufferMode
++    return DefaultLoadControl.Builder()
 +      .setBufferDurationsMs(
-+        20_000,
-+        60_000,
-+        500,
-+        1_500
++        if (mode == 0) 8_000 else if (mode == 2) 40_000 else 20_000,
++        if (mode == 0) 20_000 else if (mode == 2) 180_000 else 60_000,
++        if (mode == 0) 300 else 500,
++        if (mode == 0) 1_000 else if (mode == 2) 3_000 else 1_500
 +      )
-+      .setTargetBufferBytes(8 * 1024 * 1024)
++      .setTargetBufferBytes((if (mode == 0) 3 else if (mode == 2) 24 else 8) * 1024 * 1024)
 +      .setPrioritizeTimeOverSizeThresholds(true)
 +      .setBackBuffer(5_000, true)
 +      .build()
++  }
 +}
 diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/QuartzFx.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/QuartzFx.kt
 new file mode 100644
 index 0000000..222e3c4
 --- /dev/null
 +++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/QuartzFx.kt
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,534 @@
 +package expo.modules.audio
 +
 +import android.content.Context
@@ -290,6 +293,24 @@ index 0000000..222e3c4
 +  /** 0 none, 1 lo-fi, 2 radio. */
 +  @Volatile var filter = 0
 +  @Volatile var karaoke = 0f
++  /** Both channels mixed into one (one earbud, or badly panned old records). */
++  @Volatile var mono = false
++
++  /** Engine options read when the player is built (they apply on the next app start). */
++  @Volatile var floatOutput = false
++  /** 0 short (starts fast, less memory), 1 normal, 2 long (rides out a bad connection). */
++  @Volatile var bufferMode = 1
++
++  @JvmStatic
++  fun setMonoMix(on: Boolean) {
++    mono = on
++  }
++
++  @JvmStatic
++  fun configureEngine(float: Boolean, buffer: Int) {
++    floatOutput = float
++    bufferMode = buffer.coerceIn(0, 2)
++  }
 +
 +  /** [reverb, roomSize, echo, eightD, bass, filter, karaoke] */
 +  @JvmStatic
@@ -310,7 +331,8 @@ index 0000000..222e3c4
 +      enableAudioTrackPlaybackParams: Boolean,
 +    ): AudioSink =
 +      DefaultAudioSink.Builder(context)
-+        .setEnableFloatOutput(enableFloatOutput)
++        // Hi-Res: 24/32-bit files reach the device as 32-bit float (ExoPlayer then skips the effects).
++        .setEnableFloatOutput(enableFloatOutput || floatOutput)
 +        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
 +        .setAudioProcessors(arrayOf<AudioProcessor>(QuartzSpliceProcessor(), QuartzFxProcessor()))
 +        .build()
@@ -658,12 +680,13 @@ index 0000000..222e3c4
 +    val tBass = QuartzFx.bass
 +    val wantFilter = QuartzFx.filter
 +    val tKaraoke = QuartzFx.karaoke
++    val mono = QuartzFx.mono
 +    // Keep the old filter running while it fades out, then switch.
 +    if (wantFilter != 0 && (filterMode <= 0 || mFilter < 0.002f)) setFilter(wantFilter)
 +    val tFilter = if (wantFilter != 0 && wantFilter == filterMode) 1f else 0f
 +
 +    // Fast path: nothing on and nothing still fading out → copy the block as is.
-+    val idle = tReverb == 0f && tEcho == 0f && t8d == 0f && tBass == 0f && tKaraoke == 0f && wantFilter == 0
++    val idle = !mono && tReverb == 0f && tEcho == 0f && t8d == 0f && tBass == 0f && tKaraoke == 0f && wantFilter == 0
 +    if (idle && mReverb < 0.001f && mEcho < 0.001f && m8d < 0.001f && mBass < 0.001f && mFilter < 0.001f && mKaraoke < 0.001f) {
 +      mReverb = 0f; mEcho = 0f; m8d = 0f; mBass = 0f; mFilter = 0f; mKaraoke = 0f
 +      out.put(src)
@@ -681,6 +704,11 @@ index 0000000..222e3c4
 +    for (f in 0 until frames) {
 +      var l = if (float) src.getFloat() else src.getShort() / 32768f
 +      var r = if (channels == 2) (if (float) src.getFloat() else src.getShort() / 32768f) else l
++      if (mono) {
++        val m = (l + r) * 0.5f
++        l = m
++        r = m
++      }
 +
 +      mReverb += (tReverb - mReverb) * k
 +      mEcho += (tEcho - mEcho) * k

@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -31,6 +31,7 @@ import {
   type YtSong,
   type YtVideo,
 } from './music';
+import { useAudioTwins } from './twins';
 
 type Playable = YtSong | YtVideo;
 
@@ -147,7 +148,13 @@ export const SongRow = memo(function SongRow({
           {index + 1}
         </Txt>
       ) : null}
-      <Artwork uri={localMatch?.artwork ?? song.thumbnail} fallbackUri={song.thumbnail} seed={song.title} size={48} radius={7} />
+      <Artwork
+        uri={localMatch?.artwork ?? song.thumbnail}
+        fallbackUri={song.thumbnail}
+        seed={song.title}
+        size={48}
+        radius={7}
+      />
       <View style={{ flex: 1, gap: 2 }}>
         <Txt variant="bodyStrong" numberOfLines={1} style={playing && { color: colors.accent }}>
           {song.title}
@@ -324,9 +331,20 @@ function NavGrid({ items }: { items: YtNav[] }) {
 }
 
 /** One shelf, laid out according to what it holds. */
-export function SectionView({ section, list }: { section: YtSection; list?: boolean }) {
+export function SectionView({
+  section,
+  list,
+  keepVideos,
+}: {
+  section: YtSection;
+  list?: boolean;
+  /** Una sección de vídeos pedida a propósito (búsqueda → Vídeos): se dejan como vídeos. */
+  keepVideos?: boolean;
+}) {
   const items = section.items;
-  const songs = items.filter((i): i is YtSong => i.kind === 'song');
+  // Mixes y estanterías: cada videoclip se muestra y suena como la canción en audio.
+  const rawSongs = useMemo(() => items.filter((i): i is YtSong => i.kind === 'song'), [items]);
+  const songs = useAudioTwins(rawSongs, !keepVideos);
   const navs = items.filter((i): i is YtNav => i.kind === 'nav');
   const cards = items.filter((i): i is YtCollection | YtVideo => i.kind === 'collection' || i.kind === 'video');
   const wide = cards.length > 0 && cards.every((c) => c.kind === 'video');

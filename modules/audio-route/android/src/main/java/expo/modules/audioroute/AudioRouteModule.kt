@@ -6,7 +6,10 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
@@ -95,9 +98,45 @@ class AudioRouteModule : Module() {
     }
   }
 
+  private val emitNow = Runnable { sendEvent("onChange", current()) }
+  private val emitLate = Runnable { sendEvent("onChange", current()) }
+
   private fun emitSoon() {
-    // Routing settles a moment after the device list changes.
-    handler.postDelayed({ sendEvent("onChange", current()) }, 400)
+    // Routing settles a moment after the device list changes; a Bluetooth codec is
+    // negotiated a little later still, so look again once it has.
+    handler.removeCallbacks(emitNow)
+    handler.removeCallbacks(emitLate)
+    handler.postDelayed(emitNow, 400)
+    handler.postDelayed(emitLate, 2500)
+  }
+
+  /** The codec (LDAC quality, aptX…) or the active headset changed. */
+  private val btReceiver = object : BroadcastReceiver() {
+    override fun onReceive(c: Context?, intent: Intent?) = emitSoon()
+  }
+  private var btReceiverOn = false
+
+  private fun listenBluetooth(on: Boolean) {
+    try {
+      if (on && !btReceiverOn) {
+        val filter = IntentFilter().apply {
+          addAction("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED")
+          addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED")
+          addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          context.registerReceiver(btReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+          @Suppress("UnspecifiedRegisterReceiverFlag")
+          context.registerReceiver(btReceiver, filter)
+        }
+        btReceiverOn = true
+      } else if (!on && btReceiverOn) {
+        context.unregisterReceiver(btReceiver)
+        btReceiverOn = false
+      }
+    } catch (_: Throwable) {
+    }
   }
 
   override fun definition() = ModuleDefinition {
@@ -109,6 +148,7 @@ class AudioRouteModule : Module() {
     /** Call after BLUETOOTH_CONNECT is granted so codec details become available. */
     Function("refresh") {
       connectA2dp()
+      listenBluetooth(true)
       current()
     }
 
@@ -168,15 +208,78 @@ class AudioRouteModule : Module() {
       }
     }
 
+    /**
+     * Android 14+: formatos bit-perfect que acepta el DAC USB conectado
+     * ("rate:encoding", p. ej. "96000:PCM 24-bit"). Vacío si no hay DAC o no lo admite.
+     */
+    Function("bitPerfectFormats") {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@Function emptyList<String>()
+      val dev = usbOutput() ?: return@Function emptyList<String>()
+      try {
+        audioManager.getSupportedMixerAttributes(dev)
+          .filter { it.mixerBehavior == android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+          .map { "${it.format.sampleRate}:${encodingName(it.format.encoding) ?: it.format.encoding}" }
+          .distinct()
+      } catch (_: Throwable) {
+        emptyList<String>()
+      }
+    }
+
+    /**
+     * Android 14+: pide al sistema salida bit-perfect hacia el DAC USB con el formato más
+     * parecido al de la canción (misma frecuencia; la mayor profundidad disponible).
+     * `sampleRate` 0 desactiva. Devuelve el formato elegido ("rate:encoding") o null.
+     */
+    Function("setBitPerfect") { sampleRate: Int, bitDepth: Int ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return@Function null
+      val dev = usbOutput() ?: return@Function null
+      val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+      try {
+        if (sampleRate <= 0) {
+          audioManager.clearPreferredMixerAttributes(attrs, dev)
+          return@Function null
+        }
+        val options = audioManager.getSupportedMixerAttributes(dev)
+          .filter { it.mixerBehavior == android.media.AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+        val depthOf = { e: Int ->
+          when (e) {
+            AudioFormat.ENCODING_PCM_16BIT -> 16
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+            else -> 0
+          }
+        }
+        val sameRate = options.filter { it.format.sampleRate == sampleRate }
+        val pick = (sameRate.ifEmpty { options })
+          .sortedWith(compareBy({ kotlin.math.abs(it.format.sampleRate - sampleRate) }, { kotlin.math.abs(depthOf(it.format.encoding) - bitDepth.coerceAtLeast(16)) }))
+          .firstOrNull() ?: return@Function null
+        if (!audioManager.setPreferredMixerAttributes(attrs, dev, pick)) return@Function null
+        emitSoon()
+        "${pick.format.sampleRate}:${encodingName(pick.format.encoding) ?: pick.format.encoding}"
+      } catch (_: Throwable) {
+        null
+      }
+    }
+
     OnStartObserving {
       audioManager.registerAudioDeviceCallback(deviceCallback, handler)
       connectA2dp()
+      listenBluetooth(true)
     }
 
     OnStopObserving {
       audioManager.unregisterAudioDeviceCallback(deviceCallback)
+      listenBluetooth(false)
     }
   }
+
+  private fun usbOutput(): AudioDeviceInfo? =
+    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+      it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+    }
 
   private fun hasBtPermission(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
@@ -244,7 +347,14 @@ class AudioRouteModule : Module() {
     val proxy = a2dp ?: return null
     if (!hasBtPermission()) return null
     return try {
-      val device: BluetoothDevice = proxy.connectedDevices.firstOrNull { address == null || it.address == address }
+      // The headset audio is actually going to: the active one, then the one at the route's address.
+      val active = try {
+        proxy.javaClass.getMethod("getActiveDevice").invoke(proxy) as? BluetoothDevice
+      } catch (_: Throwable) {
+        null
+      }
+      val device: BluetoothDevice = active
+        ?: proxy.connectedDevices.firstOrNull { address != null && it.address == address }
         ?: proxy.connectedDevices.firstOrNull() ?: return null
       val status = proxy.javaClass.getMethod("getCodecStatus", BluetoothDevice::class.java).invoke(proxy, device)
         ?: return null
@@ -252,10 +362,17 @@ class AudioRouteModule : Module() {
       val type = config.javaClass.getMethod("getCodecType").invoke(config) as Int
       val rateFlag = config.javaClass.getMethod("getSampleRate").invoke(config) as Int
       val bitsFlag = config.javaClass.getMethod("getBitsPerSample").invoke(config) as Int
+      // Android 14+ names vendor codecs too (aptX Adaptive, LHDC…).
+      val extended = try {
+        val ext = config.javaClass.getMethod("getExtendedCodecType").invoke(config)
+        ext?.javaClass?.getMethod("getCodecName")?.invoke(ext) as? String
+      } catch (_: Throwable) {
+        null
+      }
       val codec = when (type) {
         0 -> "SBC"; 1 -> "AAC"; 2 -> "aptX"; 3 -> "aptX HD"; 4 -> "LDAC"; 5 -> "LC3"; 6 -> "Opus"
-        else -> "Bluetooth"
-      }
+        else -> null
+      } ?: extended?.let(::prettyCodec) ?: "Bluetooth"
       val rate = when (rateFlag) {
         1 -> 44100; 2 -> 48000; 4 -> 88200; 8 -> 96000; 16 -> 176400; 32 -> 192000
         else -> null
@@ -264,6 +381,19 @@ class AudioRouteModule : Module() {
       mapOf("codec" to codec, "codecSampleRate" to rate, "codecBitDepth" to bits)
     } catch (_: Throwable) {
       null
+    }
+  }
+
+  private fun prettyCodec(raw: String): String {
+    val n = raw.trim()
+    return when {
+      n.contains("adaptive", true) -> "aptX Adaptive"
+      n.contains("lossless", true) -> "aptX Lossless"
+      n.contains("lhdc", true) -> "LHDC"
+      n.contains("ldac", true) -> "LDAC"
+      n.contains("hd", true) && n.contains("aptx", true) -> "aptX HD"
+      n.contains("aptx", true) -> "aptX"
+      else -> n
     }
   }
 

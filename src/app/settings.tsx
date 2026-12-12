@@ -1,5 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { testGeminiKey } from '@/audio/aiHost';
+import { exportBackup, importBackup } from '@/lib/backup';
+import { exportPlaylistsCsv } from '@/lib/playlistCsv';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { Image } from 'expo-image';
@@ -15,11 +18,11 @@ import { useLibrary } from '@/store/library';
 import { PALETTES, useSettings, type PaletteId, type YtDownloadQuality, type CanvasQuality } from '@/store/settings';
 import { AppUpdateModule } from '../../modules/app-update';
 import { useUI } from '@/store/ui';
+import { downloadedTracks } from '@/catalog/ytDownloads';
+import { saveMissingCanvases } from '@/media/canvasDownloads';
 import { CANVAS_QUALITY } from '@/media/canvasClips';
-import { ACCENTS, appStyle, colors, glassEdge, radius, saveStyle, useAccent, type AppStyle } from '@/theme';
+import { ACCENTS, appStyle, colors, fonts, glassEdge, radius, saveStyle, useAccent, type AppStyle } from '@/theme';
 import { MODES } from '@/lib/modes';
-import { QuartzStems } from '../../modules/quartz-stems';
-import { downloadStemsModel, loadStemsModel, stemsReason, useStems } from '@/audio/stems';
 import { checkForUpdate, installedVersion, openUpdateSheet, useAppUpdate } from '@/lib/appUpdate';
 
 const DISCORD_STATUS: Record<DiscordStatus, string> = {
@@ -32,7 +35,12 @@ const DISCORD_STATUS: Record<DiscordStatus, string> = {
 };
 
 const STYLES: { value: AppStyle; label: string; detail: string }[] = [
-  { value: 'mise', label: 'Mise', detail: 'Toda la app como el reproductor: una sala oscura con lo que suena proyectado detrás, títulos de cine y fundidos entre pantallas.' },
+  {
+    value: 'mise',
+    label: 'Mise',
+    detail:
+      'Toda la app como el reproductor: una sala oscura con lo que suena proyectado detrás, títulos de cine y fundidos entre pantallas.',
+  },
   { value: 'glass', label: 'Liquid Glass', detail: 'Paneles de vidrio translúcido sobre los colores de lo que suena.' },
   { value: 'classic', label: 'Clásico', detail: 'Superficies oscuras y sólidas, sin efectos.' },
 ];
@@ -63,58 +71,97 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Transiciones inteligentes: interruptor, descarga del modelo y último resultado. */
-function SmartTransitions() {
+/** Locutor con IA: interruptor, clave de Gemini, frecuencia y estilo. */
+function AiHostSettings() {
   const s = useSettings();
-  const st = useStems();
-  if (!QuartzStems.available) return null;
-  const onToggle = (v: boolean) => {
-    s.set({ smartTransitions: v });
-    if (v) void loadStemsModel();
+  const [key, setKey] = useState(s.geminiKey);
+  const [check, setCheck] = useState<{ busy: boolean; msg?: string }>({ busy: false });
+  const save = async () => {
+    const k = key.trim();
+    setCheck({ busy: true });
+    const err = k ? await testGeminiKey(k) : null;
+    if (!err) s.set({ geminiKey: k });
+    setCheck({ busy: false, msg: err ?? (k ? 'Clave guardada' : 'Clave borrada') });
   };
-  const last = st.last;
   return (
     <>
       <Toggle
-        label="Mezcla con IA · BETA"
-        detail="Experimental, puede tener errores y gasta bastante batería y memoria. Entre canciones de tu teléfono separa voz, batería, bajo y resto para mezclarlas como un DJ. Si la activas, sustituye al fundido."
-        value={s.smartTransitions}
-        onChange={onToggle}
+        label="Locutor entre canciones"
+        detail="Una voz presenta la canción que empieza, como en la radio. Solo se envían el título y el artista de las dos canciones."
+        value={s.aiHost}
+        onChange={(v) => s.set({ aiHost: v })}
       />
-      {s.smartTransitions ? (
-        <View style={styles.row}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Txt variant="bodyStrong">
-              {st.model === 'ready'
-                ? 'Modelo listo'
-                : st.model === 'downloading'
-                  ? `Descargando modelo… ${Math.round(st.progress * 100)} %`
-                  : st.model === 'loading'
-                    ? 'Cargando modelo…'
-                    : st.model === 'error'
-                      ? 'No se pudo preparar el modelo'
-                      : 'Falta el modelo de separación'}
-            </Txt>
-            <Txt variant="caption">
-              {st.model === 'error' && st.error
-                ? st.error
-                : st.model === 'ready'
-                  ? last
-                    ? last.ok
-                      ? `Última: ${last.title ?? ''} · ${last.stemAware ? 'stems' : 'crossfade'}${last.beatmatched ? ` · ${last.bpmA.toFixed(0)}→${last.bpmB.toFixed(0)} BPM` : ''} · ${(last.totalMs / 1000).toFixed(1)} s (separar ${(last.separateMs / 1000).toFixed(1)} s)`
-                      : `Última: no se pudo, ${stemsReason(last.reason)}`
-                    : 'Se usará en la próxima canción local de tu cola.'
-                  : 'Spleeter 4 stems · unos 59 MB, una sola vez.'}
+      {s.aiHost ? (
+        <>
+          <Segment
+            label="Quién escribe al locutor"
+            options={[
+              { value: 'free', label: 'Gratis, sin clave' },
+              { value: 'gemini', label: 'Gemini, tu clave' },
+            ]}
+            value={s.aiHostProvider}
+            onChange={(v) => s.set({ aiHostProvider: v })}
+          />
+          <View style={styles.dlQualityInfo}>
+            <Txt variant="caption" style={{ color: colors.textDim }}>
+              {s.aiHostProvider === 'free'
+                ? 'Usa los modelos gratuitos de Pollinations: no hace falta cuenta ni clave y no cuesta nada. Si no responde, el locutor usa una frase hecha en el teléfono.'
+                : 'Gemini escribe con tu propia clave de Google. Si falla, el locutor usa una frase hecha en el teléfono.'}
             </Txt>
           </View>
-          {st.model === 'missing' || st.model === 'error' ? (
-            <Pressable onPress={() => void downloadStemsModel()} accessibilityRole="button" hitSlop={8}>
-              <Icon name="download" color={colors.accent} />
-            </Pressable>
-          ) : st.model === 'downloading' || st.model === 'loading' ? (
-            <ActivityIndicator color={colors.accent} />
+          {s.aiHostProvider === 'gemini' ? (
+            <View style={[styles.row, { flexDirection: 'column', alignItems: 'stretch', gap: 8 }]}>
+              <Txt variant="bodyStrong">Clave de la API de Gemini</Txt>
+              <Txt variant="caption">
+                Se consigue gratis en aistudio.google.com (Get API key). Se guarda solo en este teléfono y no se incluye
+                en las copias de seguridad.
+              </Txt>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <TextInput
+                  value={key}
+                  onChangeText={setKey}
+                  placeholder="AIza…"
+                  placeholderTextColor={colors.textMute}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.keyInput}
+                />
+                <Pressable onPress={() => void save()} style={styles.keyBtn} accessibilityRole="button">
+                  {check.busy ? (
+                    <ActivityIndicator color={colors.onAccent} />
+                  ) : (
+                    <Txt variant="bodyStrong" style={{ color: colors.onAccent }}>
+                      Guardar
+                    </Txt>
+                  )}
+                </Pressable>
+              </View>
+              {check.msg ? <Txt variant="caption">{check.msg}</Txt> : null}
+            </View>
           ) : null}
-        </View>
+          <Segment
+            label="Habla cada"
+            options={[
+              { value: 1, label: '1 canción' },
+              { value: 2, label: '2' },
+              { value: 3, label: '3' },
+              { value: 5, label: '5' },
+            ]}
+            value={s.aiHostEvery}
+            onChange={(v) => s.set({ aiHostEvery: v })}
+          />
+          <Segment
+            label="Estilo"
+            options={[
+              { value: 'radio', label: 'Radio' },
+              { value: 'calm', label: 'Nocturno' },
+              { value: 'facts', label: 'Datos' },
+            ]}
+            value={s.aiHostStyle}
+            onChange={(v) => s.set({ aiHostStyle: v })}
+          />
+        </>
       ) : null}
     </>
   );
@@ -364,6 +411,14 @@ export default function Settings() {
         </Section>
 
         <Section title="SONIDO">
+          <Pressable style={styles.row} onPress={() => router.push('/audio-engine')} accessibilityRole="button">
+            <Icon name="chip" color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="bodyStrong">Motor y salida de audio</Txt>
+              <Txt variant="caption">Salida, Hi-Res, búfer, mono, otras apps y auriculares</Txt>
+            </View>
+            <Icon name="chevron-right" color={colors.textMute} />
+          </Pressable>
           <Pressable style={styles.row} onPress={() => router.push('/equalizer')} accessibilityRole="button">
             <Icon name="tune-vertical" color={colors.accent} />
             <View style={{ flex: 1, gap: 2 }}>
@@ -372,6 +427,10 @@ export default function Settings() {
             </View>
             <Icon name="chevron-right" color={colors.textMute} />
           </Pressable>
+        </Section>
+
+        <Section title="LOCUTOR CON IA">
+          <AiHostSettings />
         </Section>
 
         <Section title="REPRODUCTOR">
@@ -412,7 +471,6 @@ export default function Settings() {
             value={s.fadeOnPause ?? false}
             onChange={(v) => s.set({ fadeOnPause: v })}
           />
-          <SmartTransitions />
         </Section>
 
         <Section title="BARRAS Y MEDIDORES">
@@ -654,9 +712,19 @@ export default function Settings() {
           </View>
           <Toggle
             label="Descargar con Canvas"
-            detail="Guarda también el Canvas de cada canción que descargues, para verlo sin conexión. Ocupa unos pocos MB por canción."
+            detail={
+              s.motionArt
+                ? 'Guarda también el Canvas de cada canción que descargues, para verlo sin conexión. Ocupa unos pocos MB por canción. Al activarlo se buscan también los de las canciones que ya descargaste.'
+                : 'Necesita activar «Portadas animadas y vídeos de artistas» en esta misma pantalla.'
+            }
             value={s.canvasWithDownloads ?? false}
-            onChange={(v) => s.set({ canvasWithDownloads: v })}
+            onChange={(v) => {
+              s.set({ canvasWithDownloads: v, ...(v ? { motionArt: true } : null) });
+              if (v) {
+                const n = saveMissingCanvases(downloadedTracks());
+                if (n) useUI.getState().showToast(`Guardando el Canvas de ${n} canciones descargadas…`);
+              }
+            }}
           />
         </Section>
 
@@ -681,6 +749,35 @@ export default function Settings() {
               </Txt>
             </View>
             <Icon name="refresh" color={colors.accent} />
+          </Pressable>
+        </Section>
+
+        <Section title="COPIA DE SEGURIDAD">
+          <Pressable style={styles.row} onPress={() => void exportBackup()} accessibilityRole="button">
+            <Icon name="cloud-upload-outline" color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="bodyStrong">Crear copia de seguridad</Txt>
+              <Txt variant="caption">
+                Biblioteca, listas, favoritas, historial, ecualizador, podcasts y ajustes en un archivo. Guárdalo en
+                Drive o donde quieras.
+              </Txt>
+            </View>
+          </Pressable>
+          <Pressable style={styles.row} onPress={() => void importBackup()} accessibilityRole="button">
+            <Icon name="backup-restore" color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="bodyStrong">Restaurar copia</Txt>
+              <Txt variant="caption">
+                Reemplaza lo de este teléfono por lo de la copia. Las imágenes propias no se incluyen.
+              </Txt>
+            </View>
+          </Pressable>
+          <Pressable style={styles.row} onPress={() => void exportPlaylistsCsv()} accessibilityRole="button">
+            <Icon name="file-delimited-outline" color={colors.accent} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Txt variant="bodyStrong">Exportar todas las listas a CSV</Txt>
+              <Txt variant="caption">Para hojas de cálculo o para pasarlas a otro servicio.</Txt>
+            </View>
           </Pressable>
         </Section>
 
@@ -753,6 +850,24 @@ function UpdateRow() {
 }
 
 const styles = StyleSheet.create({
+  keyInput: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    backgroundColor: colors.surface2,
+    color: colors.text,
+    fontFamily: fonts.regular,
+    fontSize: 15,
+  },
+  keyBtn: {
+    height: 44,
+    paddingHorizontal: 16,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accent,
+  },
   card: { backgroundColor: colors.surface, borderRadius: radius.md, overflow: 'hidden', ...glassEdge },
   row: {
     minHeight: 56,

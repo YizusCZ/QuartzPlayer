@@ -387,6 +387,7 @@ export function YouTubeHome({
             // With a filter on, the chip already names the shelf.
             section={searching && filter !== 'Todo' ? { ...item, title: '' } : item}
             list={searching && (item.title === 'Canciones' || item.title === 'Vídeos' || filter !== 'Todo')}
+            keepVideos={searching && (item.title === 'Vídeos' || filter === 'Vídeos')}
           />
         )}
         ListHeaderComponent={searching ? null : listHeader}

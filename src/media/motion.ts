@@ -10,8 +10,7 @@ import type { Track } from '@/library/types';
 import { useMedia, type ArtistMedia, type MotionArt } from '@/store/media';
 import { useSettings } from '@/store/settings';
 
-const UA =
-  'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
+const UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36';
 /** "Nothing found" is retried after a week; hits are kept for a month (the URLs are stable). */
 const MISS_TTL = 7 * 86_400_000;
 const HIT_TTL = 30 * 86_400_000;
@@ -91,11 +90,7 @@ function resolveTemplateArtwork(chunk: string, size = 1080): string | undefined 
   if (!m) return undefined;
   const raw = unescapeUrl(m[1]);
   if (!raw) return undefined;
-  return raw
-    .replace('{w}', String(size))
-    .replace('{h}', String(size))
-    .replace('{c}', 'bb')
-    .replace('{f}', 'jpg');
+  return raw.replace('{w}', String(size)).replace('{h}', String(size)).replace('{c}', 'bb').replace('{f}', 'jpg');
 }
 
 function videoOf(chunk: string, kind: string): string | undefined {
@@ -163,7 +158,8 @@ async function findArtistUrl(artist: string, signal: AbortSignal): Promise<strin
       `https://itunes.apple.com/search?entity=musicArtist&limit=6&term=${term}`,
       signal,
     );
-    const hit = results.find((r) => similar(r.artistName ?? '', name)) ?? results[0];
+    // Only the same name: the first hit used to be any artist, and their photo showed up here.
+    const hit = results.find((r) => similar(r.artistName ?? '', name));
     if (hit?.artistId) {
       return cleanAppleUrl(hit.artistLinkUrl, `artist/${hit.artistId}`);
     }
@@ -172,7 +168,14 @@ async function findArtistUrl(artist: string, signal: AbortSignal): Promise<strin
       `https://itunes.apple.com/search?entity=song&limit=5&term=${term}`,
       signal,
     );
-    const songHit = songs.results.find((r) => similar(r.artistName ?? '', name)) ?? songs.results[0];
+    // A romanized name ("LUCK LIFE") is listed under its own script: accept it only when most
+    // of the songs found belong to that one artist.
+    const byId = new Map<number, number>();
+    for (const r of songs.results) if (r.artistId) byId.set(r.artistId, (byId.get(r.artistId) ?? 0) + 1);
+    const [topId, topN] = [...byId.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+    const songHit =
+      songs.results.find((r) => similar(r.artistName ?? '', name)) ??
+      (topN && topN >= 3 ? songs.results.find((r) => r.artistId === topId) : undefined);
     if (songHit?.artistId) {
       return cleanAppleUrl(songHit.artistViewUrl, `artist/${songHit.artistId}`);
     }
@@ -185,8 +188,11 @@ async function findArtistUrl(artist: string, signal: AbortSignal): Promise<strin
  * confuse an album shelf's cover art or motion video with the artist's own header.
  */
 function extractArtistHeaderSlice(html: string): string {
-  const start =
-    Math.max(html.indexOf('"artistHeader"'), html.indexOf('"musicVisualHeader"'), html.indexOf('"serialized-server-data"'));
+  const start = Math.max(
+    html.indexOf('"artistHeader"'),
+    html.indexOf('"musicVisualHeader"'),
+    html.indexOf('"serialized-server-data"'),
+  );
   if (start < 0) return html.slice(0, 25_000);
   const rest = html.slice(start, start + 40_000);
   const shelfCut = [
@@ -218,9 +224,7 @@ async function lookupArtist(artist: string, signal: AbortSignal): Promise<Artist
     artistTall ?? videoOf(headerSlice, 'motionDetailTall') ?? videoOf(headerSlice, 'motionDetailSquare') ?? artistWide;
   const artwork = resolveTemplateArtwork(headerSlice, 1080);
 
-  return headerMotion || artistWide || artwork
-    ? { video: headerMotion, wideVideo: artistWide, artwork }
-    : null;
+  return headerMotion || artistWide || artwork ? { video: headerMotion, wideVideo: artistWide, artwork } : null;
 }
 
 const inflight = new Set<string>();
@@ -246,11 +250,7 @@ function enqueueBg(fn: () => Promise<void>) {
 }
 
 /** Looks an album's motion artwork up once (cached), if the setting allows it. */
-export async function ensureAlbumMotion(
-  artistRaw?: string,
-  albumRaw?: string,
-  fallbackTitle?: string,
-): Promise<void> {
+export async function ensureAlbumMotion(artistRaw?: string, albumRaw?: string, fallbackTitle?: string): Promise<void> {
   if (!useSettings.getState().motionArt) return;
   const artist = primaryArtistName(artistRaw);
   const key = albumMotionKey(artistRaw, albumRaw, fallbackTitle);

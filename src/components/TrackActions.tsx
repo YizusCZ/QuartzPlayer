@@ -19,11 +19,17 @@ import { Artwork } from './ui/Artwork';
 import { FormatBadge } from './ui/FormatBadge';
 import { Sheet, SheetItem, SheetTitle } from './ui/Sheet';
 import { Txt } from './ui/Txt';
+import { FixTagsSheet } from './FixTagsSheet';
+import { ShareSheet } from './ShareSheet';
 
 /** Global sheets driven by `useUI`: per-track actions and "add to playlist". */
 export function TrackActions() {
   useAccent();
-  const { actionsFor, actionsCtx, addToPlaylist, close, pickPlaylist, showToast, openCover, openDedicate } = useUI();
+  // Only what this menu shows: it is always mounted, and toasts or other sheets must not repaint it.
+  const actionsFor = useUI((s) => s.actionsFor);
+  const actionsCtx = useUI((s) => s.actionsCtx);
+  const addToPlaylist = useUI((s) => s.addToPlaylist);
+  const { close, pickPlaylist, showToast, openCover, openDedicate } = useUI.getState();
   const track = useLibrary((s) => trackById(s, actionsFor ?? undefined));
   const fav = useLibrary((s) => (actionsFor ? !!s.favorites[actionsFor] : false));
   const playlists = useLibrary((s) => s.playlists);
@@ -122,6 +128,28 @@ export function TrackActions() {
               }}
             />
             <SheetItem
+              icon="qrcode"
+              label="Compartir…"
+              detail="Enlace y código QR"
+              onPress={() => {
+                const id = track.id;
+                close();
+                setTimeout(() => useUI.getState().openShare(id), 280);
+              }}
+            />
+            {track.source === 'device' || track.source === 'imported' ? (
+              <SheetItem
+                icon="tag-text-outline"
+                label="Corregir datos…"
+                detail="Título, álbum, año y portada con MusicBrainz"
+                onPress={() => {
+                  const id = track.id;
+                  close();
+                  setTimeout(() => useUI.getState().openFixTags(id), 280);
+                }}
+              />
+            ) : null}
+            <SheetItem
               icon="information-outline"
               label="Información técnica"
               onPress={act(() => router.push({ pathname: '/info', params: { id: track.id } }))}
@@ -193,7 +221,7 @@ export function TrackActions() {
                   );
                 })()
               : null}
-            {track.source !== 'youtube' ? (
+            {track.source !== 'youtube' && track.source !== 'stream' ? (
               <SheetItem
                 icon="check-circle"
                 label="En tu teléfono"
@@ -278,6 +306,8 @@ export function TrackActions() {
           ))}
         </ScrollView>
       </Sheet>
+      <FixTagsSheet />
+      <ShareSheet />
     </>
   );
 }

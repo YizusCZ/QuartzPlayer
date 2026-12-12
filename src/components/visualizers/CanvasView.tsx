@@ -11,6 +11,7 @@
  * Also provides `LiveCanvasLyric`, which floats the currently sung lyric line
  * right above the song info deck — just like Spotify's live Canvas lyrics.
  */
+import { SoftBlur } from '@/components/ui/SoftBlur';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { File } from 'expo-file-system';
@@ -35,9 +36,10 @@ import { tap } from '@/lib/haptics';
 import { isImageBackground } from '@/lib/userMedia';
 import type { Track } from '@/library/types';
 import { loadLyrics } from '@/lyrics/loader';
-import type { LyricLine } from '@/lyrics/lrc';
+import { type LyricLine } from '@/lyrics/lrc';
 import { cachedClip, canvasStart, warmClip } from '@/media/canvasClips';
 import { useArtistMedia, useMotionArt } from '@/media/motion';
+import { useOfflineTrackId } from '@/catalog/ytDownloads';
 import { useMedia } from '@/store/media';
 import { useSettings } from '@/store/settings';
 import { fonts } from '@/theme';
@@ -173,7 +175,7 @@ function CanvasWaiting({
     <View style={[StyleSheet.absoluteFill, styles.center, { overflow: 'hidden', backgroundColor: '#050506' }]}>
       {track.artwork ? (
         <Animated.View style={[{ width: side, height: side }, push]}>
-          <Image source={{ uri: track.artwork }} style={StyleSheet.absoluteFill} contentFit="cover" blurRadius={22} />
+          <SoftBlur uri={track.artwork} />
           <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(5,5,6,0.42)' }]} />
         </Animated.View>
       ) : (
@@ -223,7 +225,9 @@ export function useCanvasState(maybe: Track | undefined): 'pending' | 'ready' | 
   const { clip, loading, pick } = useOfficialCanvasClip(track, !own && motionArtEnabled, true);
   const motion = useMotionArt(track);
   const artistMedia = useArtistMedia(track.artist);
-  const saved = useMedia((s) => s.canvasFiles?.[track.id]);
+  // A downloaded YouTube song keeps its `yt:` id in lists: its Canvas was saved under the file's.
+  const offlineId = useOfflineTrackId(track);
+  const saved = useMedia((s) => s.canvasFiles?.[track.id] ?? s.canvasFiles?.[offlineId]);
   if (own || clip?.url || saved || motion?.tall || motion?.square || artistMedia?.video) return 'ready';
   if (pick && cachedClip(pick.videoId, canvasStart(pick.start, pick.duration))) return 'ready';
   if (!maybe) return 'pending';
@@ -261,7 +265,9 @@ export function CanvasView({
   const chosen = useMedia((s) => s.canvasMoments?.[track.id]);
   const quality = useSettings((s) => s.canvasQuality ?? 'balanced');
   // A clip saved with the download (offline), unless you have since picked another moment.
-  const saved = useMedia((s) => s.canvasFiles?.[track.id]);
+  // A downloaded YouTube song keeps its `yt:` id in lists: its Canvas was saved under the file's.
+  const offlineId = useOfflineTrackId(track);
+  const saved = useMedia((s) => s.canvasFiles?.[track.id] ?? s.canvasFiles?.[offlineId]);
   const savedUri = useMemo(() => {
     if (!saved || (chosen != null && Math.abs(chosen - saved.start) > 1)) return null;
     try {

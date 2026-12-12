@@ -149,7 +149,8 @@ export function stemsReason(r: string): string {
   return known[r] ?? r;
 }
 
-const eligible = (t?: Track) => !!t && t.source !== 'youtube' && (t.duration || 0) >= MIN_TRACK_S;
+const eligible = (t?: Track) =>
+  !!t && t.source !== 'youtube' && t.source !== 'stream' && (t.duration || 0) >= MIN_TRACK_S;
 
 /** Llamado en cada estado del reproductor (4 por segundo). */
 export function stemsTick(s: StemsSnapshot) {

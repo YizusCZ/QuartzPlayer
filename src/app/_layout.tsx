@@ -1,4 +1,7 @@
 import { useEffect, type ReactElement } from 'react';
+import { startListeningLog } from '@/store/listening';
+import { startShareIntake } from '@/catalog/openLink';
+import { startAiHost } from '@/audio/aiHost';
 import { View } from 'react-native';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -29,11 +32,18 @@ import { NewPlaylistSheet } from '@/components/NewPlaylistSheet';
 import { Toast } from '@/components/Toast';
 import { TourOverlay } from '@/components/tour/Tour';
 import { colors, glassOn, miseOn, useAccent } from '@/theme';
+// Registra la reproducción sin conexión de canciones de YouTube descargadas.
+import { startCanvasBackfill } from '@/catalog/ytDownloads';
 
 /**
  * Liquid Glass: every screen on its own backdrop, so none shows through
  * another. The player and the room move theirs with them while being dragged.
  */
+/** Opened from the bottom bar (see goTab). */
+function tabbed(route: { params?: object }) {
+  return (route.params as { tab?: string } | undefined)?.tab === '1';
+}
+
 function glassScreen({ route, children }: { route: { name: string }; children: ReactElement }) {
   if (route.name === 'player' || route.name === 'jam') return children;
   return (
@@ -77,6 +87,10 @@ export default function RootLayout() {
       startDiscordPresence();
       void recoverPendingPick();
       startUpdateChecks();
+      startShareIntake();
+      startAiHost();
+      startListeningLog();
+      startCanvasBackfill();
     });
   }, []);
 
@@ -98,9 +112,14 @@ export default function RootLayout() {
               contentStyle: { backgroundColor: colors.bg },
               // Mise cuts between screens with a dissolve, not a page slide.
               animation: miseOn ? 'fade' : 'slide_from_right',
-              animationDuration: miseOn ? 380 : undefined,
+              animationDuration: miseOn ? 240 : undefined,
             }}
           >
+            <Stack.Screen
+              name="search"
+              // From the tab bar it is a place, not a page: an instant cut in every style.
+              options={({ route }) => (tabbed(route) ? { animation: 'none' } : {})}
+            />
             <Stack.Screen
               name="player"
               // Transparent so the library stays visible behind while you drag the player down.
@@ -115,12 +134,23 @@ export default function RootLayout() {
               name="jam"
               // Transparent like the player: dragging the room down shows the app behind it.
               // Salas is also a place in the tab bar, so in Mise it arrives with the same dissolve.
-              options={{
-                presentation: 'transparentModal',
-                animation: miseOn ? 'fade' : 'slide_from_bottom',
-                gestureEnabled: false,
-                contentStyle: { backgroundColor: 'transparent' },
-              }}
+              options={({ route }) =>
+                tabbed(route)
+                  ? // From the bottom bar it is a place like Buscar: a plain page, so swapping between the two
+                    // never re-shows (and drops) the screen underneath, whose bar flashed at the bottom.
+                    {
+                      presentation: 'card',
+                      animation: 'none',
+                      gestureEnabled: false,
+                      contentStyle: { backgroundColor: colors.base },
+                    }
+                  : {
+                      presentation: 'transparentModal',
+                      animation: miseOn ? 'fade' : 'slide_from_bottom',
+                      gestureEnabled: false,
+                      contentStyle: { backgroundColor: 'transparent' },
+                    }
+              }
             />
             <Stack.Screen name="queue" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
             <Stack.Screen name="info" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />

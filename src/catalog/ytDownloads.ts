@@ -25,9 +25,10 @@ import { useSettings } from '@/store/settings';
 import { persistStorage } from '@/store/storage';
 import { useUI } from '@/store/ui';
 import { YouTubeModule, type YtStream } from '../../modules/youtube';
-import { cleanArtistName, cleanSongTitle, fetchSongDetails, hiRes, toTrack } from '@/youtube/music';
-import { Player } from '@/audio/engine';
-import { dropSavedCanvas, saveCanvasWithDownload } from '@/media/canvasDownloads';
+import { itunesCover } from '@/lib/itunesCover';
+import { audioTwin, cleanArtistName, cleanSongTitle, fetchSongDetails, hiRes, toTrack } from '@/youtube/music';
+import { Player, setOfflineResolver } from '@/audio/engine';
+import { dropSavedCanvas, saveCanvasWithDownload, saveMissingCanvases } from '@/media/canvasDownloads';
 
 /* ───────── state ───────── */
 
@@ -138,20 +139,25 @@ function target(title: string, artist: string, videoId: string, ext: string): Fi
   return file;
 }
 
-/** Look up a true 1:1 1200×1200 square album cover when YouTube only provides a 4:3 video thumbnail. */
-async function findSquareAlbumCover(artist: string, title: string, album?: string): Promise<string | undefined> {
-  try {
-    const cleanAlb = album && !/single|sencillo|youtube/i.test(album) ? album : '';
-    const q = `${artist} ${cleanAlb || title}`.trim();
-    const res = await fetch(
-      `https://itunes.apple.com/search?entity=${cleanAlb ? 'album' : 'song'}&limit=3&term=${encodeURIComponent(q)}`,
-    );
-    if (!res.ok) return undefined;
-    const json = (await res.json()) as { results?: { artworkUrl100?: string }[] };
-    return json.results?.[0]?.artworkUrl100?.replace(/\/\d+x\d+bb\./, '/1200x1200bb.');
-  } catch {
-    return undefined;
+/**
+ * A true square album cover when YouTube only gives a video frame. First YouTube Music's
+ * own audio version of the song (its album art); then iTunes, but only a result by the
+ * same artist with the same song or album name: the first hit was often someone else's.
+ */
+async function findSquareAlbumCover(
+  artist: string,
+  title: string,
+  album?: string,
+  videoId?: string,
+): Promise<string | undefined> {
+  if (videoId) {
+    const twin = await audioTwin(
+      { kind: 'song', videoId, title, artist, video: true },
+      AbortSignal.timeout?.(8000),
+    ).catch(() => null);
+    if (twin?.thumbnail && !/i\.ytimg\.com/.test(twin.thumbnail)) return hiRes(twin.thumbnail, 1200);
   }
+  return itunesCover({ artist, title, album });
 }
 
 /** Download and cache the thumbnail into persistent Documents/artwork storage. */
@@ -162,7 +168,7 @@ async function downloadCover(
 ): Promise<string | undefined> {
   let targetUrl = thumbnail;
   if ((!targetUrl || /i\.ytimg\.com/.test(targetUrl)) && meta?.artist) {
-    const square = await findSquareAlbumCover(meta.artist, meta.title, meta.album);
+    const square = await findSquareAlbumCover(meta.artist, meta.title, meta.album, videoId);
     if (square) targetUrl = square;
   }
   if (!targetUrl) return undefined;
@@ -388,6 +394,43 @@ const lookup = (tracks: Record<string, Track>, downloaded: Record<string, string
   return trackId && tracks[trackId] ? trackId : savedIds(tracks).get(videoId);
 };
 
+/** The downloaded copy of a YouTube song (its file and its saved Canvas), if any. */
+export function offlineTrack(videoId: string): Track | undefined {
+  const id = ytInLibrary(videoId);
+  return id ? useLibrary.getState().tracks[id] : undefined;
+}
+setOfflineResolver(offlineTrack);
+
+/** The id under which a song's saved Canvas lives: its downloaded copy's, if any. */
+export function useOfflineTrackId(track: Track): string {
+  const videoId = track.source === 'youtube' ? track.uri.slice(3) : '';
+  const downloaded = useYtDownloads((s) => (videoId ? s.downloaded : null));
+  return useLibrary((s) => (videoId && downloaded ? lookup(s.tracks, downloaded, videoId) : undefined)) ?? track.id;
+}
+
+/**
+ * The YouTube video behind a song: a streamed one (`yt:…`) or one saved from YouTube
+ * ("Artist - Title (id).opus"). Undefined for your own music files.
+ */
+export function videoIdOf(track: Track): string | undefined {
+  if (track.source === 'youtube') return track.uri.slice(3);
+  const m = track.filename?.match(/[[(]([\w-]{11})[\])]\.\w+$/);
+  return m?.[1];
+}
+
+/** Songs saved from YouTube that are still on the phone. */
+export function downloadedTracks(): Track[] {
+  const { tracks } = useLibrary.getState();
+  return Object.values(useYtDownloads.getState().downloaded)
+    .map((id) => tracks[id])
+    .filter((t): t is Track => !!t);
+}
+
+/** A while after start, fetch the Canvas of downloaded songs that were saved without one. */
+export function startCanvasBackfill() {
+  setTimeout(() => saveMissingCanvases(downloadedTracks()), 30_000);
+}
+
 /** Check if a YouTube video has already been saved to the library. */
 export function ytInLibrary(videoId: string): string | undefined {
   return lookup(useLibrary.getState().tracks, useYtDownloads.getState().downloaded, videoId);
@@ -481,8 +524,8 @@ export function confirmDeleteDownloads(videoIds: string[], { title, artwork }: {
     confirmLabel: 'Eliminar',
     title: one ? 'Quitar de tu biblioteca' : `Quitar ${videoIds.length} canciones`,
     message: one
-      ? `Se borrará el archivo de “${title}” de este teléfono. Podrás seguir escuchándola en streaming.`
-      : `Se borrarán de este teléfono las canciones guardadas de “${title}”. Podrás seguir escuchándolas en streaming.`,
+      ? `Se borrará el archivo de “${title}” (y su Canvas, si lo guardaste) de este teléfono. Podrás seguir escuchándola en streaming.`
+      : `Se borrarán de este teléfono las canciones guardadas de “${title}” y sus Canvas. Podrás seguir escuchándolas en streaming.`,
     onConfirm: () => {
       const n = deleteDownloadedTracks(videoIds);
       useUI.getState().showToast(n === 1 ? 'Quitada de tu biblioteca' : `${n} canciones quitadas de tu biblioteca`);

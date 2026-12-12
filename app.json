@@ -3,7 +3,7 @@
     "name": "Quartz",
     "slug": "quartz",
     "scheme": "quartz",
-    "version": "1.0.9",
+    "version": "1.0.10",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -28,7 +28,7 @@
         "android.permission.POST_NOTIFICATIONS"
       ],
       "predictiveBackGestureEnabled": false,
-      "versionCode": 10009
+      "versionCode": 10010
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -74,7 +74,8 @@
       ],
       "./plugins/withGradleMemory",
       "expo-sharing",
-      "./plugins/withReleaseSigning"
+      "./plugins/withReleaseSigning",
+      "./plugins/withNetworkExtras"
     ],
     "experiments": {
       "typedRoutes": true

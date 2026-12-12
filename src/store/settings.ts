@@ -4,16 +4,7 @@ import { persistStorage } from './storage';
 import type { CassetteSkinId } from '@/components/cassette/skins';
 
 export type VisualizerId =
-  | 'canvas'
-  | 'cassette'
-  | 'lyrics'
-  | 'video'
-  | 'spectrum'
-  | 'led'
-  | 'mirror'
-  | 'radial'
-  | 'vu'
-  | 'scope';
+  'canvas' | 'cassette' | 'lyrics' | 'video' | 'spectrum' | 'led' | 'mirror' | 'radial' | 'vu' | 'scope';
 
 /** Audio quality for YouTube downloads. */
 export type YtDownloadQuality = 'best' | 'high' | 'normal';
@@ -120,6 +111,32 @@ type Settings = {
   fadeSeconds: number;
   /** Soften pause and play with a short fade. */
   fadeOnPause: boolean;
+  /** Android 14+ con DAC USB: salida bit-perfect, sin remuestreo del sistema. */
+  bitPerfect: boolean;
+  /** Motor: archivos de 24/32 bits salen en coma flotante de 32 bits (se aplica al reiniciar). */
+  floatOutput: boolean;
+  /** Motor: búfer de reproducción (se aplica al reiniciar). */
+  audioBuffer: 'short' | 'normal' | 'long';
+  /** Mezcla los dos canales en uno. */
+  monoAudio: boolean;
+  /** Salta los tramos en silencio. */
+  skipSilence: boolean;
+  /** Qué hacer cuando otra app suena: pausar, bajar el volumen o seguir sonando. */
+  audioFocus: 'pause' | 'duck' | 'mix';
+  /** Pausar al desconectar los auriculares. */
+  pauseOnUnplug: boolean;
+  /** Reanudar al volver a conectar los auriculares (si se pausó al desconectarlos). */
+  resumeOnConnect: boolean;
+  /** Locutor con IA entre canciones (Gemini + voz del teléfono). */
+  aiHost: boolean;
+  /** Quién escribe lo que dice el locutor: gratis sin clave, o Gemini con la clave del usuario. */
+  aiHostProvider: 'free' | 'gemini';
+  /** Clave de la API de Gemini del usuario (se guarda solo en este teléfono). */
+  geminiKey: string;
+  /** Cada cuántas canciones habla el locutor. */
+  aiHostEvery: 1 | 2 | 3 | 5;
+  /** Estilo del locutor. */
+  aiHostStyle: 'radio' | 'calm' | 'facts';
   set: (patch: Partial<Omit<Settings, 'set'>>) => void;
 };
 
@@ -161,19 +178,30 @@ export const useSettings = create<Settings>()(
       smartTransitions: false,
       fadeSeconds: 0,
       fadeOnPause: false,
+      bitPerfect: false,
+      floatOutput: false,
+      audioBuffer: 'normal',
+      monoAudio: false,
+      skipSilence: false,
+      audioFocus: 'pause',
+      pauseOnUnplug: true,
+      resumeOnConnect: false,
+      aiHost: false,
+      aiHostProvider: 'free',
+      geminiKey: '',
+      aiHostEvery: 3,
+      aiHostStyle: 'radio',
       set: (patch) => set(patch),
     }),
     {
       name: 'quartz.settings',
       storage: persistStorage(),
-      version: 3,
+      version: 4,
       migrate: (saved, version) => {
         let s = saved as Settings;
         if (version < 1) s = { ...s, autoVisualizer: false, ambientShare: true };
         if (version < 2) {
-          const prevModes: PlayerMode[] = Array.isArray(s.quickModes)
-            ? s.quickModes
-            : ['cover', 'cassette', 'lyrics'];
+          const prevModes: PlayerMode[] = Array.isArray(s.quickModes) ? s.quickModes : ['cover', 'cassette', 'lyrics'];
           s = {
             ...s,
             quickModes: prevModes.includes('canvas') ? prevModes : ['canvas', ...prevModes.slice(0, 4)],
@@ -181,6 +209,8 @@ export const useSettings = create<Settings>()(
         }
         // The stem model is a beta that costs a lot: off for everyone once; it stays your choice after.
         if (version < 3) s = { ...s, smartTransitions: false };
+        // La mezcla con el modelo local se quitó de la app: queda apagada para siempre.
+        if (version < 4) s = { ...s, smartTransitions: false, aiHostProvider: s.geminiKey ? 'gemini' : 'free' };
         return s;
       },
     },

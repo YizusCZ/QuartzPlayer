@@ -96,6 +96,9 @@ import { colors, fonts, glassEdge, glassOn, radius, useAccent, withAlpha } from 
 
 type Mode = PlayerMode;
 const HIDE_AFTER = 4200;
+/** When the controls last appeared or hid (one player screen at a time). */
+let lastChromeFlip = 0;
+
 /** How much of the details panel peeks under the controls, inviting a scroll. */
 const PEEK = 60;
 const RATES = [0.75, 0.9, 1, 1.1, 1.25, 1.5];
@@ -312,6 +315,18 @@ function PlayerView() {
     setChrome(true);
     setChromeTick((t) => t + 1);
   }, []);
+  // One tap reaches both the "show controls" catcher and the stage's tap gesture:
+  // only the first toggle of a tap counts, or the controls flicker on and off.
+  const flipChrome = useCallback(
+    (show: boolean) => {
+      const now = Date.now();
+      if (now - lastChromeFlip < 400) return;
+      lastChromeFlip = now;
+      if (show) showChrome();
+      else setChrome(false);
+    },
+    [showChrome],
+  );
 
   useEffect(() => {
     if (!chrome || !immersive || mode === 'canvas' || mode === 'lyrics' || !playing || sheet !== 'none') return;
@@ -453,8 +468,7 @@ function PlayerView() {
       showChrome();
       return;
     }
-    if (chromeShown) setChrome(false);
-    else showChrome();
+    flipChrome(!chromeShown);
   };
   const finishScrub = (to: number) => {
     setScrubTo(null);
@@ -768,7 +782,8 @@ function PlayerView() {
         styles.deck,
         {
           paddingHorizontal: 20 + Math.max(insets.left, insets.right),
-          paddingBottom: Math.max(insets.bottom, 8) + (scrollable ? PEEK + 4 : 6),
+          // The details panel peeks PEEK above the gesture bar: keep a clear gap above it.
+          paddingBottom: Math.max(insets.bottom, 8) + (scrollable ? PEEK + 24 : 6),
           maxWidth: landscape ? 520 : 600,
         },
       ]}
@@ -1004,7 +1019,10 @@ function PlayerView() {
       </Sheet>
       <Sheet visible={sheet === 'route'} onClose={() => setSheet('none')}>
         <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 4 }}>
-          <AudioRoutePanel format={track.format} />
+          <AudioRoutePanel
+            format={track.format}
+            onOpenEngine={() => (setSheet('none'), router.push('/audio-engine'))}
+          />
         </ScrollView>
       </Sheet>
       <Sheet visible={sheet === 'quality'} onClose={() => setSheet('none')}>
@@ -1133,7 +1151,11 @@ function PlayerView() {
   );
 
   const chromeCatcher = chromeShown ? null : (
-    <Pressable style={StyleSheet.absoluteFill} onPress={showChrome} accessibilityLabel="Mostrar controles" />
+    <Pressable
+      style={StyleSheet.absoluteFill}
+      onPress={() => flipChrome(true)}
+      accessibilityLabel="Mostrar controles"
+    />
   );
 
   const backdrop =
@@ -1237,9 +1259,10 @@ function PlayerView() {
             </View>
 
             <View
-              style={{ marginTop: -PEEK, zIndex: 5 }}
+              // It peeks above the system gesture bar, not under it (the bar's pill drew across its heading).
+              style={{ marginTop: -(PEEK + Math.max(insets.bottom, 8)), zIndex: 5 }}
               onLayout={(e) => {
-                maxScroll.value = Math.max(0, e.nativeEvent.layout.height - PEEK);
+                maxScroll.value = Math.max(0, e.nativeEvent.layout.height - PEEK - Math.max(insets.bottom, 8));
               }}
             >
               {details}
@@ -1864,14 +1887,14 @@ function FxSheet({ visible, onClose }: { visible: boolean; onClose: () => void }
         </Txt>
         <View style={styles.fxRow}>
           <FxChip
-            icon="weather-night"
+            icon="speedometer"
             label="Nightcore"
             detail={`${NIGHTCORE_RATE}× · más agudo`}
             on={nightcore}
             onPress={() => (tap('select'), Player.setNightcore(!nightcore))}
           />
           <FxChip
-            icon="snail"
+            icon="speedometer-slow"
             label="Slowed"
             detail={`${SLOWED_RATE}× · más grave`}
             on={slowed}
@@ -1963,7 +1986,9 @@ function FxChip({
       accessibilityState={{ checked: on }}
       accessibilityLabel={`${label}. ${detail}`}
     >
-      <Icon name={icon} size={22} color={on ? colors.accent : colors.text} />
+      <View style={[styles.fxBadge, on && { backgroundColor: colors.accent }]}>
+        <Icon name={icon} size={19} color={on ? colors.onAccent : colors.text} />
+      </View>
       <View style={{ flex: 1, gap: 1 }}>
         <Txt variant="bodyStrong" numberOfLines={1} style={on && { color: colors.accent }}>
           {label}
@@ -2331,6 +2356,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.surface2,
+  },
+  fxBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.08)',
   },
   presets: { gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
   preset: {

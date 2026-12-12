@@ -1,10 +1,10 @@
 /**
- * The playlist page's big cover, with a little camera button to change it:
- * your own picture, another cassette style, or back to the cassette.
+ * La portada de la lista en la pantalla de edición, con su botón "Cambiar imagen":
+ * una foto tuya, otro estilo de cassette o volver al cassette.
  */
 import { useState } from 'react';
 import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet } from 'react-native';
 import { Icon } from '@/components/ui/Icon';
 import { Sheet, SheetItem, SheetTitle } from '@/components/ui/Sheet';
 import { Txt } from '@/components/ui/Txt';
@@ -31,9 +31,12 @@ export function PlaylistCoverEditor({ playlist, count, duration, size, radius }:
         accessibilityLabel="Cambiar la imagen de la lista"
       >
         <PlaylistCover playlist={playlist} count={count} duration={duration} size={size} radius={radius} />
-        <View style={[styles.badge, { backgroundColor: colors.accent }]}>
-          <Icon name="camera-plus" size={20} color={colors.onAccent} />
-        </View>
+      </Pressable>
+      <Pressable onPress={() => (tap('select'), setSheet('menu'))} style={styles.change} accessibilityRole="button">
+        <Icon name="image-edit-outline" size={18} color={colors.accent} />
+        <Txt variant="bodyStrong" style={{ color: colors.accent }}>
+          Cambiar imagen
+        </Txt>
       </Pressable>
 
       <Sheet visible={sheet === 'menu'} onClose={close}>
@@ -121,17 +124,16 @@ export function PlaylistCoverEditor({ playlist, count, duration, size, radius }:
 }
 
 const styles = StyleSheet.create({
-  badge: {
-    position: 'absolute',
-    right: -6,
-    bottom: -6,
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+  change: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 3,
-    borderColor: colors.bg,
+    gap: 8,
+    alignSelf: 'center',
+    marginTop: 12,
+    paddingHorizontal: 16,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.accentSoft,
   },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, padding: 16, paddingTop: 4 },
   cell: { alignItems: 'center', gap: 6, padding: 6, borderRadius: 14, borderWidth: 2, borderColor: 'transparent' },

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, Share, StyleSheet, View } from 'react-native';
+import { Dimensions, FlatList, Pressable, Share, StyleSheet, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated';
 import { Player } from '@/audio/engine';
@@ -7,12 +7,15 @@ import {
   AlbumMotionHeader,
   ArtistCinematicHeader,
   AtmosphericWash,
+  CircularTransport,
   FloatingHeroBar,
   HeroCircleIcon,
   useAtmosphericPalette,
   type FeaturedReleaseProps,
 } from '@/components/CinematicHero';
-import { PlaylistCoverEditor } from '@/components/cassette/PlaylistCoverEditor';
+import { PlaylistCover } from '@/components/cassette/PlaylistCover';
+import { usePlaylistDownloadAction } from '@/components/PlaylistDownloadButton';
+import { FavoritesCover } from '@/components/FavoritesCover';
 import { MiniPlayer, MINI_PLAYER_HEIGHT } from '@/components/MiniPlayer';
 import { HelpButton, TourTarget, useTourRef } from '@/components/tour/Tour';
 import { Artwork } from '@/components/ui/Artwork';
@@ -35,7 +38,12 @@ import { currentTrackId, usePlayer } from '@/store/player';
 import { useUI } from '@/store/ui';
 import { colors, fonts, radius, useAccent } from '@/theme';
 
-type Filter = 'all' | 'hires' | 'favorites' | 'recent' | 'added' | 'top' | 'album' | 'artist' | 'genre' | 'folder' | 'playlist';
+type Filter =
+  'all' | 'hires' | 'favorites' | 'recent' | 'added' | 'top' | 'album' | 'artist' | 'genre' | 'folder' | 'playlist';
+
+const NO_TRACKS: Track[] = [];
+/** Like the album page: a large square cover, never wider than two thirds of the screen. */
+const coverSize = Math.round(Math.min(240, Dimensions.get('window').width * 0.62));
 
 const SORTS: { key: SortKey; label: string }[] = [
   { key: 'title', label: 'Título' },
@@ -116,6 +124,10 @@ export default function Songs() {
   }, [tracksMap, remote, favorites, plays, playlist, filter, value, sort, sortable]);
 
   const ids = useMemo(() => list.map((t) => t.id), [list]);
+  // Lists and Favoritas get the album-page header: cover, name under it, round buttons.
+  const isList = !!playlist || filter === 'favorites';
+  const dlAction = usePlaylistDownloadAction(isList ? list : NO_TRACKS, playlist?.name ?? 'Favoritas');
+  const nowPlayingHere = usePlayer((s) => s.playing && ids.includes(s.queue[s.index]));
   const play = useCallback((i: number) => Player.playTracks(ids, i, { shuffle: false }), [ids]);
   const playlistId = filter === 'playlist' ? playlist?.id : undefined;
   const more = useCallback(
@@ -129,9 +141,7 @@ export default function Songs() {
   const hasCinematicHero = (isAlbum || isArtist) && list.length > 0;
 
   const firstTrack = list[0];
-  const primaryArtist = isArtist
-    ? (value || title)
-    : (firstTrack?.albumArtist ?? firstTrack?.artist ?? '');
+  const primaryArtist = isArtist ? value || title : (firstTrack?.albumArtist ?? firstTrack?.artist ?? '');
   const albumTitle = isAlbum ? (firstTrack?.album ?? title) : '';
   const localCover = useMemo(() => list.find((x) => x.artwork)?.artwork, [list]);
   const customCover = useMemo(() => list.find((x) => x.customArtwork)?.customArtwork, [list]);
@@ -146,15 +156,9 @@ export default function Songs() {
     : (customCover ?? localCover ?? albumMotion?.artwork);
   const atmosphere = useAtmosphericPalette(hasCinematicHero ? heroImageUri : undefined);
 
-  const isCollectionPlaying = useMemo(
-    () => playing && !!nowId && ids.includes(nowId),
-    [playing, nowId, ids],
-  );
+  const isCollectionPlaying = useMemo(() => playing && !!nowId && ids.includes(nowId), [playing, nowId, ids]);
 
-  const allFavorited = useMemo(
-    () => ids.length > 0 && ids.every((id) => !!favorites[id]),
-    [ids, favorites],
-  );
+  const allFavorited = useMemo(() => ids.length > 0 && ids.every((id) => !!favorites[id]), [ids, favorites]);
 
   const toggleAllFavorites = () => {
     const lib = useLibrary.getState();
@@ -347,11 +351,7 @@ export default function Songs() {
             >
               <Txt style={styles.artistSectionTitle}>Top canciones</Txt>
               {artistTopTracks.length > 5 ? (
-                <Icon
-                  name={expandedTop ? 'chevron-up' : 'chevron-right'}
-                  size={24}
-                  color="rgba(255,255,255,0.8)"
-                />
+                <Icon name={expandedTop ? 'chevron-up' : 'chevron-right'} size={24} color="rgba(255,255,255,0.8)" />
               ) : null}
             </Pressable>
 
@@ -398,12 +398,7 @@ export default function Songs() {
                         accessibilityLabel={`${g.title}, ${g.subtitle}`}
                       >
                         <View>
-                          <Artwork
-                            uri={g.artwork ?? cachedArt?.artwork}
-                            seed={g.title}
-                            size={152}
-                            radius={radius.md}
-                          />
+                          <Artwork uri={g.artwork ?? cachedArt?.artwork} seed={g.title} size={152} radius={radius.md} />
                           {hasMotion ? (
                             <View style={styles.motionBadge}>
                               <Icon name="motion-play-outline" size={13} color="#FFFFFF" />
@@ -512,52 +507,70 @@ export default function Songs() {
 
   const header = (
     <View>
-      {playlist ? (
+      {isList ? (
         <View style={styles.album}>
           <TourTarget id="playlist.cover">
-            <PlaylistCoverEditor
-              playlist={playlist}
-              count={list.length}
-              duration={list.reduce((a, t) => a + (t.duration ?? 0), 0)}
-              size={200}
-              radius={radius.md}
-            />
+            {playlist ? (
+              <PlaylistCover
+                playlist={playlist}
+                count={list.length}
+                duration={totalDuration(list)}
+                size={coverSize}
+                radius={radius.lg}
+              />
+            ) : (
+              <FavoritesCover size={coverSize} radius={radius.lg} />
+            )}
           </TourTarget>
+          <Txt style={styles.listTitle} numberOfLines={2}>
+            {playlist?.name ?? title}
+          </Txt>
+          <Txt variant="caption" style={{ textAlign: 'center' }}>
+            {list.length} {list.length === 1 ? 'canción' : 'canciones'} · {formatTime(totalDuration(list))}
+          </Txt>
+          <View ref={addRef} collapsable={false} style={{ marginTop: 10 }}>
+            <CircularTransport
+              playing={nowPlayingHere}
+              disabled={!ids.length}
+              onPlay={() => (nowPlayingHere ? Player.toggle() : Player.playTracks(ids, 0, { shuffle: false }))}
+              onShuffle={() => Player.playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })}
+              leading={
+                playlist
+                  ? {
+                      icon: 'playlist-plus',
+                      label: 'Añadir canciones',
+                      onPress: () => router.push({ pathname: '/pick-songs', params: { playlist: playlist.id } }),
+                    }
+                  : undefined
+              }
+              secondary={dlAction}
+            />
+          </View>
+        </View>
+      ) : (
+        <View style={styles.playRow}>
           <Pressable
-            ref={addRef}
-            onPress={() => router.push({ pathname: '/pick-songs', params: { playlist: playlist.id } })}
-            style={styles.addSongs}
+            style={[styles.playBtn, { backgroundColor: colors.accent }]}
+            onPress={() => Player.playTracks(ids, 0, { shuffle: false })}
+            disabled={!ids.length}
             accessibilityRole="button"
           >
-            <Icon name="playlist-plus" size={20} color={colors.accent} />
-            <Txt variant="bodyStrong" style={{ color: colors.accent }}>
-              Añadir canciones
+            <Icon name="play" size={22} color={colors.onAccent} />
+            <Txt variant="bodyStrong" style={{ color: colors.onAccent }}>
+              Reproducir
             </Txt>
           </Pressable>
+          <Pressable
+            style={styles.playBtn}
+            onPress={() => Player.playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })}
+            disabled={!ids.length}
+            accessibilityRole="button"
+          >
+            <Icon name="shuffle-variant" size={22} />
+            <Txt variant="bodyStrong">Aleatorio</Txt>
+          </Pressable>
         </View>
-      ) : null}
-      <View style={styles.playRow}>
-        <Pressable
-          style={[styles.playBtn, { backgroundColor: colors.accent }]}
-          onPress={() => Player.playTracks(ids, 0, { shuffle: false })}
-          disabled={!ids.length}
-          accessibilityRole="button"
-        >
-          <Icon name="play" size={22} color={colors.onAccent} />
-          <Txt variant="bodyStrong" style={{ color: colors.onAccent }}>
-            Reproducir
-          </Txt>
-        </Pressable>
-        <Pressable
-          style={styles.playBtn}
-          onPress={() => Player.playTracks(ids, Math.floor(Math.random() * ids.length), { shuffle: true })}
-          disabled={!ids.length}
-          accessibilityRole="button"
-        >
-          <Icon name="shuffle-variant" size={22} />
-          <Txt variant="bodyStrong">Aleatorio</Txt>
-        </Pressable>
-      </View>
+      )}
       {sortable ? (
         <View style={styles.sorts}>
           {SORTS.map((s) => (
@@ -581,29 +594,19 @@ export default function Songs() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScreenHeader
-        title={playlist?.name ?? title}
-        subtitle={`${list.length} canciones · ${formatTime(totalDuration(list))}`}
+        title={isList ? '' : title}
+        subtitle={isList ? undefined : `${list.length} canciones · ${formatTime(totalDuration(list))}`}
         right={
           playlist ? (
             <>
               <HelpButton tour="playlist" />
-              <IconButton
-                icon="delete-outline"
-                label="Eliminar lista"
-                onPress={() =>
-                  Alert.alert('Eliminar lista', `¿Eliminar “${playlist.name}”? Las canciones no se borran.`, [
-                    { text: 'Cancelar', style: 'cancel' },
-                    {
-                      text: 'Eliminar',
-                      style: 'destructive',
-                      onPress: () => {
-                        useLibrary.getState().deletePlaylist(playlist.id);
-                        router.back();
-                      },
-                    },
-                  ])
-                }
-              />
+              <TourTarget id="playlist.edit">
+                <IconButton
+                  icon="pencil-outline"
+                  label="Editar lista"
+                  onPress={() => router.push({ pathname: '/playlist-edit', params: { id: playlist.id } })}
+                />
+              </TourTarget>
             </>
           ) : (
             <IconButton
@@ -627,7 +630,9 @@ export default function Songs() {
                 : 'No hay canciones aquí todavía.'}
           </Txt>
         }
-        getItemLayout={!playlist ? (_, i) => ({ length: TRACK_ROW_HEIGHT, offset: TRACK_ROW_HEIGHT * i, index: i }) : undefined}
+        getItemLayout={
+          !playlist ? (_, i) => ({ length: TRACK_ROW_HEIGHT, offset: TRACK_ROW_HEIGHT * i, index: i }) : undefined
+        }
         renderItem={({ item, index }) => (
           <IndexedTrackRow
             track={item}
@@ -662,7 +667,15 @@ const styles = StyleSheet.create({
   sorts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: colors.surface },
   empty: { color: colors.textDim, textAlign: 'center', padding: 32 },
-  album: { alignItems: 'center', gap: 8, paddingTop: 20, paddingHorizontal: 24 },
+  album: { alignItems: 'center', gap: 4, paddingTop: 8, paddingBottom: 12, paddingHorizontal: 24 },
+  listTitle: {
+    marginTop: 14,
+    fontFamily: fonts.bold,
+    fontSize: 26,
+    lineHeight: 31,
+    color: colors.text,
+    textAlign: 'center',
+  },
   addSongs: {
     flexDirection: 'row',
     alignItems: 'center',

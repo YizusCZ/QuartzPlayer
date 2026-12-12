@@ -62,6 +62,8 @@ export const normText = (s: string) =>
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
+    // "Vol. 53", "Volume 53", "#53" and "No. 53" are the same number.
+    .replace(/(?:\bvol(?:ume)?\.?|\bno\.|#)\s*(\d)/g, ' $1')
     .replace(/[^a-z0-9À-ɏ぀-ヿ㐀-鿿가-힯]+/g, ' ')
     .trim();
 /** No spaces, and romaji long vowels folded: "Zankyou Sanka" = "Zankyosanka". */
@@ -70,8 +72,9 @@ const tight = (s: string) =>
     .replace(/\s+/g, '')
     .replace(/ou/g, 'o')
     .replace(/([aeiou])\1/g, '$1');
-/** Strip "(feat. …)", "[Remastered]" and the like. */
-const normTitle = (s: string) => normText(s.replace(/\s*[([【].*?[)\]】]\s*/g, ' '));
+/** Strip "(feat. …)", "[Remastered]", a bare "ft. Daddy Yankee" tail and the like. */
+const normTitle = (s: string) =>
+  normText(s.replace(/\s*[([【].*?[)\]】]\s*/g, ' ').replace(/\s+(?:ft|feat|featuring)\.?\s+.*$/i, ' '));
 
 /** Every credited artist: "FLOW×GRANRODEO", "A, B & C", "A feat. B". */
 export function artistParts(raw: string): string[] {
@@ -338,6 +341,8 @@ type Candidate = {
   videoType?: string;
   /** YouTube Music credits a verified artist page. */
   byArtist?: boolean;
+  /** The artist line YouTube Music shows (the uploader's channel may go by another name: "MILEY"). */
+  ytmArtist?: string;
   verified?: boolean;
   verifiedArtist?: boolean;
 };
@@ -429,7 +434,10 @@ function ownChannel(key: SongKey, channel: string) {
       ct.startsWith(`${at}official`) ||
       (ct.startsWith(at) && /vevo$/.test(ct)) ||
       // "AnuelVEVO" for "Anuel AA": VEVO channels use the artist's first name.
-      (/vevo$/.test(ct) && ct.length >= 8 && at.startsWith(ct.slice(0, -4)) && a.startsWith(`${c.slice(0, -4).trim()} `)) ||
+      (/vevo$/.test(ct) &&
+        ct.length >= 8 &&
+        at.startsWith(ct.slice(0, -4)) &&
+        a.startsWith(`${c.slice(0, -4).trim()} `)) ||
       c.startsWith(`${a} `)
     );
   });
@@ -457,7 +465,15 @@ function scoreOfficial(key: SongKey, c: Candidate, live = false): number {
   if (key.duration > 30 && c.duration && c.duration > key.duration * 2 + 30) return 0;
   // Credited by channel / YouTube Music's artist line. A title that merely names
   // the artist is how covers and "epic versions" by other channels slipped in.
-  const credited = credits(key, c.channel);
+  // A verified artist channel that YouTube Music credits to this artist is theirs, whatever
+  // it is called ("MILEY" for Miley Cyrus). Never on its own: fan uploads carry the credit too.
+  // Same for a verified label (DEL Records, HYBE LABELS) whose title names the artist and
+  // says it is the video: YouTube Music lists it as the artist's official one.
+  const ytmCredit = !!c.byArtist && !!c.ytmArtist && credits(key, c.ytmArtist);
+  const credited =
+    credits(key, c.channel) ||
+    (ytmCredit && !!c.verifiedArtist) ||
+    (ytmCredit && !!c.verified && credits(key, c.title) && VIDEO_RE.test(normText(c.title)));
   const own = ownChannel(key, c.channel);
   // Uploaded by the artist: seen on their verified channel, or YouTube Music's official
   // label confirmed by the real uploader (web results or oEmbed).
@@ -465,7 +481,8 @@ function scoreOfficial(key: SongKey, c: Candidate, live = false): number {
     (!!c.verifiedArtist && (own || credited)) ||
     (c.videoType === 'MUSIC_VIDEO_TYPE_OMV' && (credited || own) && (!!c.web || !!c.checked));
   if (!allowedWords(key, c.title, officialSource, live)) return 0;
-  const liveOnly = live && new RegExp(LIVE_RE.source).test(normText(c.title)) && !new RegExp(LIVE_RE.source).test(key.orig);
+  const liveOnly =
+    live && new RegExp(LIVE_RE.source).test(normText(c.title)) && !new RegExp(LIVE_RE.source).test(key.orig);
   if (liveOnly) {
     // "Beggin' Live From the AMAs", "Artist - Song (En Vivo)": led by the song, not another one's live.
     let n = normTitle(c.title);
@@ -493,8 +510,11 @@ function scoreOfficial(key: SongKey, c: Candidate, live = false): number {
     else if (plain && normTitle(c.title) === key.title && durOff != null && durOff <= 8) score = 85;
   } else if (c.verifiedArtist && (own || credited)) {
     // The artist's official channel: a video or visualizer, or a plain "Artist - Song" upload of the same length.
-    if (words) score = 92 + words;
-    else if (officialVisual) score = 78;
+    // A real video beats a visualizer (a loop over the cover) from the same channel.
+    if (isVideo) score = 100;
+    else if (isVisualizer) score = 86;
+    // A lyric video only when it is this very recording (not a later duet or re-recording).
+    else if (officialVisual && durOff != null && durOff <= 10) score = 78;
     // A teaser or tracklist named after the album is not the song: the title must be just it.
     else if (durOff != null && durOff <= 20 && titlePiece(key, c.title)) score = 64;
   } else if (own || (c.byArtist && credited)) {
@@ -507,7 +527,9 @@ function scoreOfficial(key: SongKey, c: Candidate, live = false): number {
   if (!score) return 0;
 
   if (durOff != null) {
+    // Music videos often run longer than the song (intro, outro, a skit).
     if (durOff <= 30) score += 12;
+    else if (durOff <= 75) score += 6;
     else if (durOff > 150) score -= 25;
   }
   return score + viewsBonus(c.views, 1);
@@ -576,7 +598,7 @@ function matchesContext(ctx: AnimeContext | null, title: string): boolean {
  * Latino", "en español", "cover") keeps the same footage, so it's fine here.
  */
 const ANIME_BAD_RE =
-  /\b(lyrics?|letras?|karaoke|subs?|subbed|subtitulad[oa]|subtitles|legendado|vietsub|engsub|romaji|color coded|kan rom|amv|mad|edit|edits|mashup|react|reaction|reaccion|piano|guitar|drum|instrumental|8d|nightcore|slowed|sped up|1 hour|10 hours|loop|extended|tiktok|shorts?|trailer|preview|teaser|pv|compilation|mix|playlist|reimagined|concept|what if|had an anime|custom|genshin|honkai|lego|minecraft|roblox|gacha|mmd|remake|recreation|recreated|stop motion|animatic|choice|but it|parody|parodia|fanmade|fan made|remix)\b/;
+  /\b(lyrics?|letras?|karaoke|subs?|subbed|subtitulad[oa]|subtitles|legendado|vietsub|engsub|romaji|color coded|kan rom|amv|mad|edit|edits|mashup|react|reaction|reaccion|piano|guitar|drum|instrumental|8d|nightcore|slowed|sped up|1 hour|10 hours|loop|extended|tiktok|shorts?|trailer|preview|teaser|pv|compilation|mix|playlist|reimagined|concept|what if|had an anime|custom|genshin|honkai|lego|minecraft|roblox|gacha|mmd|remake|recreation|recreated|stop motion|animatic|choice|but it|parody|parodia|fanmade|fan made|remix|ver|version)\b/;
 const ANIME_BAD_JA_RE = /(歌詞|カラオケ|弾いてみた|叩いてみた|字幕|翻訳|가사|中字|中文字幕|MAD|手書き)/;
 const animeWordsOk = (key: SongKey, rawTitle: string) => {
   const bad = normText(rawTitle).match(ANIME_BAD_RE)?.[1];
@@ -612,7 +634,7 @@ function scoreAnime(key: SongKey, c: Candidate, ctx: AnimeContext | null = null)
  * credits, at least one of them naming the artist or posted by a licensor
  * (a namesake song in a random AMV doesn't count).
  */
-function looksLikeAnime(key: SongKey, list: { title: string; channel: string }[]): boolean {
+function looksLikeAnime(key: SongKey, list: { title: string; channel: string; verified?: boolean }[]): boolean {
   let hits = 0;
   let credited = 0;
   for (const c of list) {
@@ -636,7 +658,14 @@ function looksLikeAnime(key: SongKey, list: { title: string; channel: string }[]
     // The artist (or their label) says so in their own upload.
     if (credits(key, c.channel) && (ANIME_THEME_RE.test(c.title) || ANIME_FOOTAGE_RE.test(c.title))) return true;
     // A Japanese / Korean / Chinese song credited on numbered or creditless footage.
-    return key.native && credits(key, `${c.channel} ${c.title}`) && strongFootage(c);
+    // Only from a verified channel or a creditless cut: fans label any song "Ending 1" over
+    // footage of some show (Fujii Kaze's "Shinunoga E-Wa" is no anime's theme).
+    return (
+      key.native &&
+      credits(key, `${c.channel} ${c.title}`) &&
+      strongFootage(c) &&
+      (!!c.verified || CREDITLESS_RE.test(c.title))
+    );
   });
 }
 
@@ -805,7 +834,7 @@ export function pickMoment(
 /* ───────────────────────── persistence ───────────────────────── */
 
 // v4: stricter anime detection and verified official videos; older picks are looked up again.
-const STORE_KEY = 'quartz.canvas-picks.v5';
+const STORE_KEY = 'quartz.canvas-picks.v6';
 const HIT_TTL = 30 * 24 * 3600_000;
 const MISS_TTL = 24 * 3600_000;
 const STORE_MAX = 600;
@@ -987,6 +1016,7 @@ async function search(track: Track, key: SongKey, allowAnime: boolean): Promise<
           videoId: item.videoId,
           title: item.title,
           channel: item.artist,
+          ytmArtist: item.artist,
           duration: item.duration,
           videoType: item.videoType,
           byArtist: item.byArtist,

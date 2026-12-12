@@ -6,6 +6,7 @@
 import {
   createContext,
   forwardRef,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -35,10 +36,8 @@ import { Txt } from '@/components/ui/Txt';
 import { useJam } from '@/jam/store';
 import { tap } from '@/lib/haptics';
 import { formatTime, type Track } from '@/library/types';
-import { useEq } from '@/store/eq';
 import { useLibrary } from '@/store/library';
 import { usePlayer } from '@/store/player';
-import { useSettings } from '@/store/settings';
 import { useUI } from '@/store/ui';
 import { colors, fonts, glassEdge, radius, useAccent } from '@/theme';
 
@@ -55,9 +54,6 @@ export default function Queue() {
   const playing = usePlayer((s) => s.playing);
   const shuffle = usePlayer((s) => s.shuffle);
   const repeat = usePlayer((s) => s.repeat);
-  const fxActive = usePlayer((s) => s.fx.length > 0 || s.nightcore || s.slowed);
-  const eqActive = useEq((s) => s.enabled);
-  const smartMix = useSettings((s) => s.smartTransitions);
   const jamCode = useJam((s) => (s.status === 'joined' ? s.code : null));
   const local = useLibrary((s) => s.tracks);
   const remote = useLibrary((s) => s.remote);
@@ -86,7 +82,14 @@ export default function Queue() {
 
   const from = useSharedValue(-1);
   const y = useSharedValue(0);
-  const drag: Drag = { from, y, count: upcoming.length };
+  const drag: Drag = useMemo(() => ({ from, y, count: upcoming.length }), [from, y, upcoming.length]);
+  // Opening: the sheet slides in with only the first rows built; the rest come once it is still.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 320);
+    return () => clearTimeout(t);
+  }, []);
+  const shown = useMemo(() => (settled ? upcoming : upcoming.slice(0, 9)), [settled, upcoming]);
 
   useEffect(() => {
     from.set(-1);
@@ -111,8 +114,6 @@ export default function Queue() {
     for (let i = queue.length - 1; i > index; i--) Player.removeAt(i);
   };
 
-  const mixOn = smartMix || eqActive || fxActive;
-
   const header = (
     <View>
       {/* Active Jam banner when inside a listening room */}
@@ -133,9 +134,7 @@ export default function Queue() {
             Fila de reproducción
           </Txt>
           <Txt variant="caption" numberOfLines={1}>
-            {current
-              ? `Reproduciendo ${current.album}`
-              : `${upcoming.length} canciones · ${formatTime(remaining)}`}
+            {current ? `Reproduciendo ${current.album}` : `${upcoming.length} canciones · ${formatTime(remaining)}`}
           </Txt>
         </View>
         {upcoming.length > 0 ? (
@@ -261,7 +260,7 @@ export default function Queue() {
 
       <DragContext.Provider value={from}>
         <FlatList
-          data={upcoming}
+          data={shown}
           keyExtractor={(x) => `${x.track.id}:${x.at}`}
           ListHeaderComponent={header}
           ListFooterComponent={footer}
@@ -276,21 +275,14 @@ export default function Queue() {
             <QueueRow track={item.track} i={i} at={item.at} editing={editing} drag={drag} onCommit={commit} />
           )}
           removeClippedSubviews={false}
-          windowSize={9}
+          initialNumToRender={9}
+          maxToRenderPerBatch={6}
+          windowSize={5}
         />
       </DragContext.Provider>
 
-      {/* Bottom 4 LiquidGlass Action Tiles (Mixear · Aleatorio · Repetir · Agregar) */}
+      {/* Acciones fijas abajo: Aleatorio · Repetir · Agregar */}
       <View style={[styles.bottomBar, { paddingBottom: insets.bottom + 10 }]}>
-        <BottomActionTile
-          icon="tune-vertical"
-          label="Mixear"
-          active={mixOn}
-          onPress={() => {
-            router.back();
-            setTimeout(() => router.push('/equalizer'), 80);
-          }}
-        />
         <BottomActionTile
           icon="shuffle-variant"
           label="Modo aleatorio"
@@ -375,7 +367,11 @@ function RowText({ track }: { track: Track }) {
         {track.title}
       </Txt>
       <View style={styles.meta}>
-        {track.video ? <Icon name="play-box-outline" size={14} color={colors.textMute} /> : <FormatBadge format={track.format} compact />}
+        {track.video ? (
+          <Icon name="play-box-outline" size={14} color={colors.textMute} />
+        ) : (
+          <FormatBadge format={track.format} compact />
+        )}
         <Txt variant="caption" numberOfLines={1} style={{ flexShrink: 1 }}>
           {track.video ? `Video · ${track.artist}` : track.artist}
         </Txt>
@@ -384,7 +380,7 @@ function RowText({ track }: { track: Track }) {
   );
 }
 
-function QueueRow({
+const QueueRow = memo(function QueueRow({
   track,
   i,
   at,
@@ -469,7 +465,7 @@ function QueueRow({
       </Pressable>
     </Animated.View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.floating },
